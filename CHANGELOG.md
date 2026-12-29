@@ -8,6 +8,7 @@ Giriş ve RDP
 - Yeni RDP giriş modülü: Grup İlkesi izin veriyorsa Windows oturumu kullanılır. Vermiyorsa parola bir kez sorulur, sunucuda doğrulanır, Windows Kimlik Bilgileri Yöneticisi'nde saklanır ve sonraki bağlantılarda BeRDP tarafından girilir. AD'de değişen eski parola denenmez.
 - Makine başına giriş yöntemi seçilebilir: otomatik, parola göndermeden (Remote Credential Guard) veya her seferinde sor.
 - Bağlantılar `.rdp` dosyası olmadan açılır. Windows'un Nisan 2026'da eklediği güvenlik sorusu yalnız aygıt veya birincil olmayan ekran seçilince çıkar.
+- Domain denetleyicisine kısa süre ulaşılamayınca açık oturumlar kapanmaz. Domain taşımasından kalan, bulunamayan bir AD grubu kişinin girişini engellemez.
 - Masaüstü uygulamasının ekranları sadeleşti. Kapanırken görülebilen çökme düzeltildi.
 
 Yönetim konsolu

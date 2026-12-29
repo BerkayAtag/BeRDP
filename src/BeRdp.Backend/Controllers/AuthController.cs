@@ -206,11 +206,8 @@ public class AuthController(
     private ObjectResult NoAccess(string message) =>
         StatusCode(StatusCodes.Status403Forbidden, new { code = "no_access", message });
 
-    private ObjectResult DirectoryUnavailable() => StatusCode(StatusCodes.Status503ServiceUnavailable, new
-    {
-        code = "directory_unavailable",
-        message = "Şirket dizinine şu anda ulaşılamıyor. Biraz sonra yeniden deneyin; sürerse BT yöneticinize haber verin."
-    });
+    private ObjectResult DirectoryUnavailable() =>
+        StatusCode(StatusCodes.Status503ServiceUnavailable, DirectoryUnavailableException.Answer);
 
     private ObjectResult TooManyAttempts(TimeSpan retryAfter) =>
         StatusCode(StatusCodes.Status429TooManyRequests, new { code = "too_many_attempts", message = LoginThrottle.Describe(retryAfter) });

@@ -13,7 +13,7 @@ Authorization: Bearer {token}
 ```
 
 - Anahtar varsayılan olarak 480 dakika geçerlidir (`Jwt:ExpiresMinutes`).
-- Hesabın durumu, konsol yetkisi ve AD grupları **her istekte** yeniden okunur. Hesabı kapatmak, silmek veya grubundan çıkarmak bir sonraki istekte geçerlidir. AD'ye ulaşılamazsa domain kullanıcısının isteği `401` ile reddedilir.
+- Hesabın durumu, konsol yetkisi ve AD grupları **her istekte** yeniden okunur. Hesabı kapatmak, silmek veya grubundan çıkarmak bir sonraki istekte geçerlidir. AD'ye ulaşılamazsa domain kullanıcısının isteği `503` ile reddedilir; oturum bitmez, AD dönünce aynı anahtar yine geçerlidir.
 - Parola değişikliği, AD ayarının kaydedilmesi ve hesabın silinmesi eski anahtarları geçersiz kılar.
 
 Hata yanıtları `message` alanında Türkçe açıklama taşır. Programın ayırt etmesi gereken durumlarda ayrıca `code` bulunur:

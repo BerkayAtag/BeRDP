@@ -206,7 +206,10 @@ liveAccount.Enabled = false;
 Check(!await directoryValidator.ValidateAsync(directoryPrincipal, CancellationToken.None), "A disabled domain account loses its session");
 liveAccount.Enabled = true;
 liveDirectory.Unavailable = true;
-Check(!await directoryValidator.ValidateAsync(directoryPrincipal, CancellationToken.None), "Directory failure fails closed");
+var acceptedWithoutDirectory = false;
+try { acceptedWithoutDirectory = await directoryValidator.ValidateAsync(directoryPrincipal, CancellationToken.None); }
+catch (DirectoryUnavailableException) { /* SecurityChecks covers the answer that the client gets. */ }
+Check(!acceptedWithoutDirectory, "Directory failure fails closed");
 context.Users.Remove(directorySessionUser);
 context.SaveChanges();
 

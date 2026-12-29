@@ -136,7 +136,9 @@ SSO'yu sunucunun kendisinden denemeyin, çünkü Windows aynı bilgisayara yapı
 | "Kerberos bileti alınamadı" | Kullanıcı oturumunda `klist get HTTP/berdp.example.test` çalıştırın. Hata veriyorsa domain denetleyicisine erişimi ve SPN'i kontrol edin. |
 | "BeRDP'de size açık bir makine yok" | Kişiye veya üyesi olduğu gruba konsolda makine verin. |
 | "BeRDP'nin bağlı olduğu domainde bulunamadı veya etkin değil" | Hesap başka bir domainde ya da kapalı. Ayarlar bölümündeki domain'i kontrol edin. |
-| "Windows hesabıyla giriş bu sunucuda kapalı" | Sunucu domain'e üye değil veya SSO `/SSO=0` ile kapatılmış. |
+| "Windows hesabıyla giriş bu sunucuda kapalı" | Sunucu domain'e üye değil, SSO `/SSO=0` ile kapatılmış veya Ayarlar bölümünde Active Directory kapalı. |
+| "Şirket dizinine şu anda ulaşılamıyor" | Sunucudan domain denetleyicisine erişimi kontrol edin (DNS, TCP 389). Nedeni Windows Application olay günlüğünde yazar. Açık oturumlar bu sırada kapanmaz. |
+| Aynı ileti, olay günlüğünde `authorization groups, an error (5) occurred` | Sunucunun bilgisayar hesabı kişilerin grup üyeliklerini okuyamıyor. Hesabı AD'deki [Windows Authorization Access Group](https://learn.microsoft.com/troubleshoot/windows-server/active-directory/apps-apis-require-access) grubuna ekleyip sunucuyu yeniden başlatın. |
 | Yalnız çok sayıda gruba üye kişilerde HTTP 400 veya 431 | Proxy'nin başlık sınırını [tablodaki gibi](#başka-bir-proxy-ile) yükseltin. |
 
 SSO'yu kapatmak için sunucu kurulumunu `/SSO=0` ile çalıştırın veya API ayar dosyasında `WindowsAuthentication:Mode` değerini `Off` yapıp servisi yeniden başlatın.

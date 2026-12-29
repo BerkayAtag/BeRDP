@@ -1,3 +1,5 @@
+using System.Collections;
+using System.DirectoryServices.AccountManagement;
 using System.IO;
 using System.Net;
 using System.Text.Json;
@@ -8,6 +10,8 @@ using BeRdp.Backend.Dtos.Requests;
 using BeRdp.Backend.Dtos.Responses;
 using BeRdp.Backend.Models;
 using BeRdp.Backend.Services;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -15,7 +19,9 @@ using Microsoft.AspNetCore.Mvc.Infrastructure;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.IdentityModel.Tokens;
 
 /// <summary>Rules added after the 1.8.0 security review. docs/SECURITY-REVIEW.md describes the reason for each one.</summary>
 static class SecurityChecks
@@ -31,6 +37,8 @@ static class SecurityChecks
         await LoginAnswersAsync(check);
         await BindPasswordAsync(check);
         await UnreadableBindPasswordAsync(check);
+        await LostDirectoryAsync(check);
+        UnreadableGroups(check);
         ClientSetup(check);
     }
 
@@ -244,6 +252,78 @@ static class SecurityChecks
         check((await controller.SaveConfiguration(request, CancellationToken.None)).Result is OkObjectResult &&
               (await world.DirectoryConfiguration.GetAsync(CancellationToken.None)).BindPassword == "Typed-again",
             "Typing the password once more repairs the connection to the directory");
+    }
+
+    private static void UnreadableGroups(Action<bool, string> check)
+    {
+        string Read(Exception gap)
+        {
+            try { return string.Join(' ', ActiveDirectoryGroupNames.Readable(new GroupsWithGap(gap))); }
+            catch (PrincipalException ex) { return ex.GetType().Name; }
+        }
+        check(Read(new NoMatchingPrincipalException()) == "group-1 group-3" && Read(new MultipleMatchesException()) == "group-1 group-3",
+            "A group that Windows cannot find, such as one from before a domain migration, does not lock its members out");
+        check(Read(new PrincipalServerDownException()) == nameof(PrincipalServerDownException),
+            "A lost directory is still reported, instead of passing for a person without groups");
+    }
+
+    /// <summary>A domain controller that restarts must not sign everyone out, and an account that is gone must not stay.</summary>
+    private static async Task LostDirectoryAsync(Action<bool, string> check)
+    {
+        using var world = new World();
+        var account = world.Directory.Add("ayse", "S-1-5-21-1-1-1-1001", "ayse@corp.example");
+        var user = new User { Username = @"corp.example\ayse", DisplayName = "Ayse", IsActiveDirectoryUser = true, DomainName = "corp.example", Sid = account.Sid };
+        world.Database.Users.Add(user);
+        world.Database.SaveChanges();
+        var token = new JwtTokenService(world.Configuration).GenerateToken(user, false);
+        using var services = new ServiceCollection()
+            .AddLogging()
+            .AddSingleton(new SessionTokenValidator(world.Database, new UserAuthorizationService(world.Database), world.DirectoryConfiguration, world.Directory))
+            .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+            .AddJwtBearer(options =>
+            {
+                options.Events = new SessionEvents();
+                options.TokenValidationParameters = new TokenValidationParameters
+                {
+                    ValidIssuer = world.Configuration["Jwt:Issuer"],
+                    ValidAudience = world.Configuration["Jwt:Audience"],
+                    IssuerSigningKey = new SymmetricSecurityKey(System.Text.Encoding.UTF8.GetBytes(world.Configuration["Jwt:Key"]!))
+                };
+            }).Services.BuildServiceProvider();
+        async Task<string> AskAsync()
+        {
+            using var request = services.CreateScope();
+            var context = new DefaultHttpContext { RequestServices = request.ServiceProvider, Response = { Body = new MemoryStream() } };
+            context.Request.Headers.Authorization = "Bearer " + token;
+            if ((await context.AuthenticateAsync()).Succeeded) return "signed in";
+            await context.ChallengeAsync();
+            context.Response.Body.Position = 0;
+            return $"{context.Response.StatusCode} {await new StreamReader(context.Response.Body).ReadToEndAsync()}";
+        }
+
+        check(await AskAsync() == "signed in", "A session of a domain account is accepted while the account exists");
+        world.Directory.Unavailable = true;
+        var lost = await AskAsync();
+        check(lost.StartsWith("503") && lost.Contains("directory_unavailable") && !lost.Contains("dc01"),
+            "While the directory cannot be reached, a session is refused for the moment and not ended");
+        world.Directory.Unavailable = false;
+        check(await AskAsync() == "signed in", "The same session goes on as soon as the directory is back");
+        account.Enabled = false;
+        var ended = await AskAsync();
+        check(ended.StartsWith("401") && ended.Contains("session_expired"), "A domain account that is disabled loses its session at once");
+    }
+
+    /// <summary>Behaves like the group list of Windows: one entry cannot be read, the ones after it can.</summary>
+    private sealed class GroupsWithGap(Exception gap) : IEnumerable<string>, IEnumerator<string>
+    {
+        private int position;
+        public string Current => position == 2 ? throw gap : $"group-{position}";
+        object IEnumerator.Current => Current;
+        public bool MoveNext() => ++position <= 3;
+        public void Reset() => position = 0;
+        public void Dispose() { }
+        public IEnumerator<string> GetEnumerator() => this;
+        IEnumerator IEnumerable.GetEnumerator() => this;
     }
 
     internal static string Describe(IActionResult? result) => result switch

@@ -7,6 +7,7 @@ namespace BeRdp.Backend.Services;
 public sealed class SessionTokenValidator(AppDbContext dbContext, UserAuthorizationService authorizationService,
     IActiveDirectoryConfigurationService? directoryConfiguration = null, IActiveDirectoryService? directoryService = null)
 {
+    /// <exception cref="DirectoryUnavailableException">Whether the session is still valid cannot be said at the moment.</exception>
     public async Task<bool> ValidateAsync(ClaimsPrincipal principal, CancellationToken cancellationToken)
     {
         if (principal.Identity is not ClaimsIdentity identity ||
@@ -36,7 +37,7 @@ public sealed class SessionTokenValidator(AppDbContext dbContext, UserAuthorizat
                 foreach (var group in groups.Distinct(StringComparer.OrdinalIgnoreCase))
                     identity.AddClaim(new Claim("ad_group", group.ToLowerInvariant()));
             }
-            catch (InvalidOperationException) { return false; }
+            catch (InvalidOperationException ex) when (ex is not DirectoryUnavailableException) { return false; }
         }
 
         var isAdmin = await authorizationService.IsAdminAsync(

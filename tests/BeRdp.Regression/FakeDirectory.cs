@@ -86,6 +86,6 @@ sealed class FakeDirectory : IActiveDirectoryService
 
     private void EnsureAvailable()
     {
-        if (Unavailable) throw new InvalidOperationException("LDAP://dc01.corp.example is not reachable for svc-bind@corp.example");
+        if (Unavailable) throw new DirectoryUnavailableException("LDAP://dc01.corp.example is not reachable for svc-bind@corp.example");
     }
 }

@@ -159,37 +159,7 @@ authentication.AddJwtBearer(options =>
             RoleClaimType = ClaimTypes.Role
         };
 
-        options.Events = new JwtBearerEvents
-        {
-            OnTokenValidated = async context =>
-            {
-                var validator = context.HttpContext.RequestServices.GetRequiredService<SessionTokenValidator>();
-                if (context.Principal is null ||
-                    !await validator.ValidateAsync(context.Principal, context.HttpContext.RequestAborted))
-                {
-                    context.Fail("Oturum iptal edilmiş. Yeniden giriş yapın.");
-                }
-            },
-            OnChallenge = async context =>
-            {
-                context.HandleResponse();
-                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                await context.Response.WriteAsJsonAsync(new
-                {
-                    code = "session_expired",
-                    message = "Oturum geçersiz, iptal edilmiş veya süresi dolmuş. Lütfen yeniden giriş yapın."
-                });
-            },
-            OnForbidden = async context =>
-            {
-                context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                await context.Response.WriteAsJsonAsync(new
-                {
-                    code = "admin_required",
-                    message = "Bu işlem için yönetici yetkisi gerekiyor."
-                });
-            }
-        };
+        options.Events = new SessionEvents();
     });
 
 builder.Services.AddAuthorization(options =>

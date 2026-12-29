@@ -357,7 +357,7 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
 
         var groupNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         using var groups = user.GetAuthorizationGroups();
-        foreach (var group in groups)
+        foreach (var group in ActiveDirectoryGroupNames.Readable(groups))
         {
             using var disposableGroup = group;
             groupNames.UnionWith(ActiveDirectoryGroupNames.For(
@@ -399,7 +399,7 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
     private static bool IsDirectoryError(Exception exception) =>
         exception is PrincipalException or COMException or DirectoryException;
 
-    private InvalidOperationException ReportDirectoryError(string operation, Exception exception)
+    private DirectoryUnavailableException ReportDirectoryError(string operation, Exception exception)
     {
         logger.LogWarning(exception, "Active Directory {Operation} failed.", operation);
         var hint = exception switch
@@ -411,7 +411,7 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
             COMException { HResult: unchecked((int)0x80070005) } => "Hesabın AD okuma yetkisi yok.",
             _ => "Domain, LDAP Container ve bind hesabını kontrol edin; ayrıntı sunucu logundadır."
         };
-        return new InvalidOperationException($"Active Directory {operation} başarısız. {hint}", exception);
+        return new DirectoryUnavailableException($"Active Directory {operation} başarısız. {hint}", exception);
     }
 
     private static string BuildUserSearchFilter(string query)

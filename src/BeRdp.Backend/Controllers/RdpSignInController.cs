@@ -90,9 +90,6 @@ public sealed class RdpSignInController(
             ? await dbContext.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == userId && x.IsActiveDirectoryUser, cancellationToken)
             : null;
 
-    private ObjectResult Unavailable() => StatusCode(StatusCodes.Status503ServiceUnavailable, new
-    {
-        code = "directory_unavailable",
-        message = "Şirket dizinine şu anda ulaşılamıyor. Biraz sonra yeniden deneyin."
-    });
+    private ObjectResult Unavailable() =>
+        StatusCode(StatusCodes.Status503ServiceUnavailable, DirectoryUnavailableException.Answer);
 }
