@@ -287,6 +287,11 @@ Check(BackendEndpointResolver.ParseConfigScript(new Uri("http://localhost:5173/"
     "Client reads the API address from the admin console config.js");
 ExpectInvalid(() => BackendEndpointResolver.ParseConfigScript(new Uri("https://server:5173/"), portalConfig),
     "HTTPS portal cannot downgrade to HTTP API");
+Check(BackendEndpointResolver.ParseConfigScript(new Uri("https://berdp.corp.example/"),
+        "window.__APP_CONFIG__ = { backendBaseUrl: \"/api\" };")?.AbsoluteUri == "https://berdp.corp.example/api/",
+    "The API address next to the console is found from the console's address");
+ExpectInvalid(() => BackendEndpointResolver.ParseConfigScript(new Uri("https://berdp.corp.example/"),
+    "window.__APP_CONFIG__ = { backendBaseUrl: \"//evil.example/api\" };"), "A relative address cannot lead to another host");
 ExpectInvalid(() => BackendAddressStore.Validate("http://server:5001"), "Remote cleartext API rejected");
 ExpectInvalid(() => BackendEndpointResolver.ParseConfigScript(new Uri("https://server/"),
     "window.__APP_CONFIG__ = { backendBaseUrl: \"https://evil.example\" };"), "Discovery cannot change trusted host");

@@ -1,1595 +1,710 @@
-const config = window.__APP_CONFIG__ ?? {};
-const backendBaseUrl = (config.backendBaseUrl ?? "").replace(/\/$/, "");
-const THEME_STORAGE_KEY = "berdp-admin-theme";
+"use strict";
 
-const PAGE_TITLES = {
-  desktops: "Masaüstlerim",
-  local: "Yerel Hesap Bakımı",
-  overview: "Genel Bakış",
-  users: "Kullanıcılar",
-  authorization: "Yetkilendirme",
-  machines: "Makine & Entitlement",
-  ad: "AD Entegrasyon",
-  firewall: "Ağ Erişim Kuralları",
-  installation: "Sessiz Kurulum & Kaldırma"
+const backend = new URL(window.__APP_CONFIG__?.backendBaseUrl ?? "/api", window.location.href);
+const backendBaseUrl = backend.href.replace(/\/$/, "");
+const REQUEST_LIMIT = 30000;
+const REFRESH_INTERVAL = 30000;
+const SEARCH_DELAY = 250;
+const PAGE_SIZE = 100;
+const MAX_PAGE_SIZE = 500;
+const DEFAULT_RDP_PORT = 3389;
+const ROLES = {
+  user: { name: "Kullanıcı", meaning: "Makinelerine bağlanır, konsola giremez.", rights: { isAdmin: false, canAccessAdminConsole: false } },
+  viewer: { name: "Görüntüleyici", meaning: "Konsolda makineleri görür, bir şey değiştiremez.", rights: { isAdmin: false, canAccessAdminConsole: true } },
+  admin: { name: "Yönetici", meaning: "Makineleri, kullanıcıları ve ayarları değiştirebilir.", rights: { isAdmin: true, canAccessAdminConsole: true } }
 };
 
-const ui = {
-  loginView: document.getElementById("loginView"),
-  dashboardView: document.getElementById("dashboardView"),
-  loginForm: document.getElementById("loginForm"),
-  windowsLoginButton: document.getElementById("windowsLoginButton"),
-  desktopList: document.getElementById("desktopList"),
-  desktopsPrevButton: document.getElementById("desktopsPrevButton"),
-  desktopsNextButton: document.getElementById("desktopsNextButton"),
-  desktopsPageInfo: document.getElementById("desktopsPageInfo"),
-  desktopsFilterInput: document.getElementById("desktopsFilterInput"),
-  applyDesktopsFilterButton: document.getElementById("applyDesktopsFilterButton"),
-  usernameInput: document.getElementById("usernameInput"),
-  passwordInput: document.getElementById("passwordInput"),
-  loginError: document.getElementById("loginError"),
-  globalError: document.getElementById("globalError"),
-  adminInfo: document.getElementById("adminInfo"),
-  pageTitle: document.getElementById("pageTitle"),
-  downloadClientButton: document.getElementById("downloadClientButton"),
-  navLinks: Array.from(document.querySelectorAll(".nav-link")),
-  pages: {
-    desktops: document.getElementById("page-desktops"),
-    local: document.getElementById("page-local"),
-    overview: document.getElementById("page-overview"),
-    users: document.getElementById("page-users"),
-    authorization: document.getElementById("page-authorization"),
-    machines: document.getElementById("page-machines"),
-    ad: document.getElementById("page-ad"),
-    firewall: document.getElementById("page-firewall"),
-    installation: document.getElementById("page-installation")
-  },
+/** Every element that has an ID, by that ID. */
+const ui = Object.fromEntries(Array.from(document.querySelectorAll("[id]"), element => [element.id, element]));
 
-  refreshButton: document.getElementById("refreshButton"),
-  logoutButton: document.getElementById("logoutButton"),
-  themeToggleButtons: Array.from(document.querySelectorAll("[data-theme-toggle]")),
+/** The signed-in person: { token, account, isAdmin }. Every sign-in makes a new object, so late answers can be recognized. */
+let session = null;
+let signingIn = false;
+let currentPage = "machines";
+let refreshTimer;
+let directory = { enabled: false };
 
-  totalUsersStat: document.getElementById("totalUsersStat"),
-  // Overview counts every user, independent of the Users page source filter.
-  totalMachinesStat: document.getElementById("totalMachinesStat"),
-  adminGroupsStat: document.getElementById("adminGroupsStat"),
-  adStatusStat: document.getElementById("adStatusStat"),
+// ---------------------------------------------------------------------------------------------- Page elements
 
-  createUserForm: document.getElementById("createUserForm"),
-  newUsername: document.getElementById("newUsername"),
-  newDisplayName: document.getElementById("newDisplayName"),
-  newPassword: document.getElementById("newPassword"),
-  usersFilterInput: document.getElementById("usersFilterInput"),
-  usersSourceFilter: document.getElementById("usersSourceFilter"),
-  applyUsersFilterButton: document.getElementById("applyUsersFilterButton"),
-  usersPrevPageButton: document.getElementById("usersPrevPageButton"),
-  usersNextPageButton: document.getElementById("usersNextPageButton"),
-  usersPageInfo: document.getElementById("usersPageInfo"),
-  usersList: document.getElementById("usersList"),
+/** Text always stays text here, so that a name from the server can never become markup. */
+function element(tag, properties = {}, ...children) {
+  const created = Object.assign(document.createElement(tag), properties);
+  created.append(...children.filter(Boolean));
+  return created;
+}
 
-  authUsersFilterInput: document.getElementById("authUsersFilterInput"),
-  applyAuthUsersFilterButton: document.getElementById("applyAuthUsersFilterButton"),
-  authUsersPrevPageButton: document.getElementById("authUsersPrevPageButton"),
-  authUsersNextPageButton: document.getElementById("authUsersNextPageButton"),
-  authUsersPageInfo: document.getElementById("authUsersPageInfo"),
-  authorizationUsersList: document.getElementById("authorizationUsersList"),
-  authGroupSearchForm: document.getElementById("authGroupSearchForm"),
-  authGroupSearchInput: document.getElementById("authGroupSearchInput"),
-  authGroupSearchResults: document.getElementById("authGroupSearchResults"),
-  adminAccessGroupsList: document.getElementById("adminAccessGroupsList"),
+/** The label is what a screen reader says instead of a text that repeats in every row. */
+function button(text, label, onclick, className = "") {
+  return element("button", { type: "button", ariaLabel: label, onclick, className }, text);
+}
 
-  createMachineForm: document.getElementById("createMachineForm"),
-  cancelMachineEditButton: document.getElementById("cancelMachineEditButton"),
-  newMachineName: document.getElementById("newMachineName"),
-  newMachineIp: document.getElementById("newMachineIp"),
-  newMachineRdpHostName: document.getElementById("newMachineRdpHostName"),
-  newMachinePort: document.getElementById("newMachinePort"),
-  machineCreateInfo: document.getElementById("machineCreateInfo"),
-  machineUserSearchForm: document.getElementById("machineUserSearchForm"),
-  machineUserSearchInput: document.getElementById("machineUserSearchInput"),
-  machineUserSearchResults: document.getElementById("machineUserSearchResults"),
-  selectedMachineUsers: document.getElementById("selectedMachineUsers"),
-  machineGroupSearchForm: document.getElementById("machineGroupSearchForm"),
-  machineGroupSearchInput: document.getElementById("machineGroupSearchInput"),
-  machineGroupSearchResults: document.getElementById("machineGroupSearchResults"),
-  selectedMachineGroups: document.getElementById("selectedMachineGroups"),
-  machinesFilterInput: document.getElementById("machinesFilterInput"),
-  applyMachinesFilterButton: document.getElementById("applyMachinesFilterButton"),
-  machinesPrevPageButton: document.getElementById("machinesPrevPageButton"),
-  machinesNextPageButton: document.getElementById("machinesNextPageButton"),
-  machinesPageInfo: document.getElementById("machinesPageInfo"),
-  machinesList: document.getElementById("machinesList"),
-
-  adConfigForm: document.getElementById("adConfigForm"),
-  adEnabledInput: document.getElementById("adEnabledInput"),
-  adDomainInput: document.getElementById("adDomainInput"),
-  adContainerInput: document.getElementById("adContainerInput"),
-  adUseMachineCredentialsInput: document.getElementById("adUseMachineCredentialsInput"),
-  adBindUsernameInput: document.getElementById("adBindUsernameInput"),
-  adBindPasswordInput: document.getElementById("adBindPasswordInput"),
-  testAdConfigButton: document.getElementById("testAdConfigButton"),
-  adConfigInfo: document.getElementById("adConfigInfo"),
-  adUserSearchForm: document.getElementById("adUserSearchForm"),
-  adUserSearchInput: document.getElementById("adUserSearchInput"),
-  adSearchResults: document.getElementById("adSearchResults")
-};
-ui.changePasswordForm = document.getElementById("changePasswordForm");
-ui.currentPasswordInput = document.getElementById("currentPasswordInput");
-ui.newAccountPasswordInput = document.getElementById("newAccountPasswordInput");
-ui.passwordSettingsCard = document.getElementById("passwordSettingsCard");
-
-const state = {
-  editingMachineId: null,
-  savingMachine: false,
-  refreshTimer: null,
-  loggingIn: false,
-  desktops: { page: 1, pageSize: 50, loadingGeneration: null, search: "" },
-  token: null,
-  sessionGeneration: 0,
-  profile: null,
-  activePage: "overview",
-  totalUserCount: 0,
-  isConsoleAdmin: false,
-  adConfig: null,
-  adUserSearchResults: [],
-  authGroupSearchResults: [],
-  machineUserSearchResults: [],
-  machineGroupSearchResults: [],
-  adminAccessGroups: [],
-  selectedMachineUsers: new Map(),
-  selectedMachineGroups: new Map(),
-  users: {
-    items: [],
-    totalCount: 0,
-    page: 1,
-    pageSize: 100,
-    search: "",
-    source: "ad"
-  },
-  authUsers: {
-    items: [],
-    totalCount: 0,
-    page: 1,
-    pageSize: 100,
-    search: ""
-  },
-  machines: {
-    items: [],
-    totalCount: 0,
-    page: 1,
-    pageSize: 150,
-    search: ""
-  }
-};
-
-initialize();
-
-function initialize() {
-  applyTheme(loadSavedTheme());
-
-  ui.navLinks.forEach(link => {
-    link.addEventListener("click", () => {
-      const pageName = link.dataset.page;
-      if (!pageName || !ui.pages[pageName]) {
-        return;
-      }
-
-      setActivePage(pageName);
-      if (pageName === "desktops") {
-        runSafely(() => loadDesktops());
-      }
-    });
+/** Runs the action shortly after the last keystroke, or at once on Enter. */
+function onSearch(input, action) {
+  let timer;
+  input.addEventListener("input", () => {
+    clearTimeout(timer);
+    timer = setTimeout(action, SEARCH_DELAY);
   });
-
-  ui.loginForm.addEventListener("submit", onLoginSubmit);
-  ui.windowsLoginButton.addEventListener("click", () => login(true));
-  ui.desktopsPrevButton.addEventListener("click", () => runSafely(() => loadDesktops(state.desktops.page - 1)));
-  ui.desktopsNextButton.addEventListener("click", () => runSafely(() => loadDesktops(state.desktops.page + 1)));
-  ui.changePasswordForm.addEventListener("submit", onChangePassword);
-  ui.logoutButton.addEventListener("click", onLogout);
-  ui.refreshButton.addEventListener("click", () => runSafely(refreshAll));
-  ui.themeToggleButtons.forEach(button => button.addEventListener("click", onToggleTheme));
-
-  ui.downloadClientButton.addEventListener("click", onDownloadClientSetup);
-
-  ui.createUserForm.addEventListener("submit", onCreateLocalUser);
-  ui.applyUsersFilterButton.addEventListener("click", () => runSafely(applyUsersFilter));
-  ui.usersPrevPageButton.addEventListener("click", () => runSafely(() => changePage(state.users, -1, loadUsers)));
-  ui.usersNextPageButton.addEventListener("click", () => runSafely(() => changePage(state.users, 1, loadUsers)));
-
-  ui.applyAuthUsersFilterButton.addEventListener("click", () => runSafely(applyAuthUsersFilter));
-  ui.authUsersPrevPageButton.addEventListener("click", () => runSafely(() => changePage(state.authUsers, -1, loadAuthUsers)));
-  ui.authUsersNextPageButton.addEventListener("click", () => runSafely(() => changePage(state.authUsers, 1, loadAuthUsers)));
-  ui.authGroupSearchForm.addEventListener("submit", onSearchAuthorizationAdGroups);
-
-  ui.createMachineForm.addEventListener("submit", onCreateMachine);
-  ui.cancelMachineEditButton.addEventListener("click", () => {
-    if (!state.savingMachine) resetMachineEditor();
+  input.addEventListener("keydown", event => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    clearTimeout(timer);
+    action();
   });
-  ui.machineUserSearchForm.addEventListener("submit", onSearchMachineUsers);
-  ui.machineGroupSearchForm.addEventListener("submit", onSearchMachineGroups);
-  ui.applyMachinesFilterButton.addEventListener("click", () => runSafely(applyMachinesFilter));
-  ui.machinesPrevPageButton.addEventListener("click", () => runSafely(() => changePage(state.machines, -1, loadMachines)));
-  ui.machinesNextPageButton.addEventListener("click", () => runSafely(() => changePage(state.machines, 1, loadMachines)));
-
-  ui.adConfigForm.addEventListener("submit", onSaveAdConfig);
-  ui.testAdConfigButton.addEventListener("click", onTestAdConfig);
-  ui.adUseMachineCredentialsInput.addEventListener("change", syncAdCredentialInputsState);
-  ui.adUserSearchForm.addEventListener("submit", onSearchAdUsers);
-
-  // Desktop filter
-  ui.applyDesktopsFilterButton.addEventListener("click", () => runSafely(applyDesktopsFilter));
-
-  // Enter key support in all filter rows / search textboxes (Requirement: Enter key triggers button click)
-  document.querySelectorAll(".filter-row input").forEach(input => {
-    input.addEventListener("keydown", onFilterRowEnterKeyDown);
-  });
-
-  syncAdCredentialInputsState();
-  renderSelectedMachineUsers();
-  renderSelectedMachineGroups();
 }
 
-function onFilterRowEnterKeyDown(event) {
-  if (event.key !== "Enter") return;
-  const input = event.target;
-  const filterRow = input.closest(".filter-row");
-  if (!filterRow) return;
-  event.preventDefault();
-  // Find the button in the filter row
-  const button = filterRow.querySelector("button");
-  if (button) {
-    button.click();
-  }
+function confirmAction(question, answer) {
+  ui.confirmText.textContent = question;
+  ui.confirmButton.textContent = answer;
+  ui.confirmDialog.returnValue = "";
+  ui.confirmDialog.showModal();
+  return new Promise(resolve => ui.confirmDialog.addEventListener("close",
+    () => resolve(ui.confirmDialog.returnValue === "yes"), { once: true }));
 }
 
-function onDownloadClientSetup() {
-  window.location.href = `${backendBaseUrl}/download/client-setup`;
-}
-
-async function onLoginSubmit(event) {
-  event.preventDefault();
-  await login(false);
-}
-
-async function login(windowsSso) {
-  if (state.loggingIn) return;
-  state.loggingIn = true;
-  ui.loginError.textContent = "";
-  const loginButton = ui.loginForm.querySelector("button");
-  loginButton.disabled = true;
-  ui.windowsLoginButton.disabled = true;
-
-  const username = ui.usernameInput.value.trim();
-  const password = ui.passwordInput.value;
-
+/** Runs an action and shows what went wrong with it. */
+async function run(action, errorArea = ui.error) {
+  ui.notice.textContent = "";
+  errorArea.textContent = "";
   try {
-    const loginResult = await apiRequest(windowsSso ? "/login/windows" : "/login", {
-      method: "POST",
-      authRequired: false,
-      credentials: windowsSso ? "include" : "omit",
-      body: windowsSso ? undefined : { username, password }
-    });
+    await action();
+    return true;
+  } catch (error) {
+    if (!(error instanceof SessionEnded)) errorArea.textContent = error.message;
+    return false;
+  }
+}
 
-    if (!loginResult.canAccessAdminConsole) {
-      throw new Error("Bu hesap yönetim konsoluna erişemez. Masaüstü istemcisinden giriş yapın.");
-    }
-    if (typeof loginResult.token !== "string" || loginResult.token.length === 0) {
-      throw new Error("Sunucu geçerli bir oturum tokenı döndürmedi.");
-    }
+// ---------------------------------------------------------------------------------------------- Requests
 
-    state.sessionGeneration++;
-    state.token = loginResult.token;
-    state.profile = loginResult;
-    // The API serializes the enum as "Admin"/"Standard"; accept the legacy numeric
-    // value too so an upgraded console works against a not-yet-upgraded backend.
-    state.isConsoleAdmin = loginResult.consoleRole === "Admin" || loginResult.consoleRole === 1;
-    ui.adminInfo.textContent = `${loginResult.displayName} (${loginResult.username})`;
-    ui.loginView.classList.add("hidden");
-    ui.dashboardView.classList.remove("hidden");
-    ui.passwordSettingsCard.classList.toggle("hidden", !!loginResult.isActiveDirectoryUser);
+/** The person signed out or someone else signed in; the answer no longer belongs on the page. */
+class SessionEnded extends Error {}
+
+const isLocalBackend = ["localhost", "127.0.0.1", "[::1]"].includes(backend.hostname);
+
+async function request(path, { method = "GET", body, credentials = "omit" } = {}) {
+  if (backend.protocol !== "https:" && !isLocalBackend) {
+    throw new Error("Konsol sunucuya yalnız HTTPS ile bağlanır. Sunucudaki konsol ayarında adresi düzeltin.");
+  }
+  const current = session;
+  const headers = { "Content-Type": "application/json" };
+  if (current) headers.Authorization = `Bearer ${current.token}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_LIMIT);
+  let response;
+  let content = null;
+  try {
+    response = await fetch(backendBaseUrl + path, { method, headers, credentials, redirect: "error", signal: controller.signal,
+      body: body === undefined ? undefined : JSON.stringify(body) });
+    if (response.status !== 204 && response.headers.get("Content-Type")?.includes("json")) content = await response.json();
+  } catch {
+    if (current !== session) throw new SessionEnded();
+    throw new Error(controller.signal.aborted
+      ? "Sunucu 30 saniye içinde yanıt vermedi. Biraz sonra yeniden deneyin."
+      : "Sunucuya ulaşılamıyor. Ağ bağlantınızı kontrol edip yeniden deneyin.");
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (current !== session) throw new SessionEnded();
+  if (response.ok) return content;
+  if (current && (response.status === 401 || content?.code === "admin_required")) {
+    signOut(content?.message ?? "Oturumunuz sona erdi. Yeniden giriş yapın.");
+    throw new SessionEnded();
+  }
+  throw new Error(content?.message ?? (response.status === 404
+    ? "Kayıt bulunamadı; bu sırada silinmiş olabilir. Sayfayı yeniden açın."
+    : `Sunucu isteği kabul etmedi (HTTP ${response.status}).`));
+}
+
+const query = values => new URLSearchParams(values).toString();
+
+// ---------------------------------------------------------------------------------------------- Sign-in
+
+async function loadLoginOptions() {
+  let windowsSso = false;
+  try {
+    windowsSso = (await request("/login/options")).windowsSso;
+  } catch { /* The password form works without this answer. */ }
+  ui.windowsLogin.hidden = !windowsSso;
+  ui.ssoStatus.textContent = windowsSso
+    ? "Windows hesabıyla giriş (SSO) açık: domain kullanıcıları parola yazmadan girer."
+    : "Windows hesabıyla giriş (SSO) kapalı. Bu sunucu domaine üye olduğunda kendiliğinden açılır.";
+}
+
+function showLoginMessage(text, isError = true) {
+  ui.loginMessage.textContent = text;
+  ui.loginMessage.classList.toggle("error", isError);
+}
+
+async function signIn(withWindows) {
+  if (signingIn) return;
+  signingIn = true;
+  ui.loginButton.disabled = ui.windowsLoginButton.disabled = true;
+  showLoginMessage("");
+  try {
+    const account = await (withWindows
+      ? request("/login/windows", { method: "POST", credentials: "include" })
+      : request("/login", { method: "POST", body: { username: ui.usernameInput.value.trim(), password: ui.passwordInput.value } }));
+    if (!account.canAccessAdminConsole) {
+      throw new Error("Bu hesabın konsol yetkisi yok. Makinelerinize BeRDP masaüstü uygulamasıyla bağlanın.");
+    }
+    startSession(account);
+  } catch (error) {
+    if (!(error instanceof SessionEnded)) showLoginMessage(error.message);
+  } finally {
     ui.passwordInput.value = "";
-
-    // Handle role-based UI visibility
-    const isAdmin = state.isConsoleAdmin;
-    document.querySelectorAll("[data-admin-only]").forEach(element =>
-      element.classList.toggle("hidden", !isAdmin));
-    document.querySelectorAll("[data-console-admin-only]").forEach(element =>
-      element.classList.toggle("hidden", !state.isConsoleAdmin));
-    document.querySelectorAll("[data-console-read-only]").forEach(element =>
-      element.classList.toggle("hidden", state.isConsoleAdmin));
-
-    // Disable buttons/forms for read-only users
-    if (!state.isConsoleAdmin) {
-      disableWriteActions();
-    }
-
-    setActivePage(isAdmin ? "overview" : "desktops");
-    state.refreshTimer = window.setInterval(() => {
-      if (state.token && state.activePage === "desktops" && !document.hidden) {
-        runSafely(() => loadDesktops());
-      }
-    }, 30000);
-
-    await runSafely(refreshAll);
-  } catch (error) {
-    ui.loginError.textContent = getErrorMessage(error);
-  } finally {
-    loginButton.disabled = false;
-    ui.windowsLoginButton.disabled = false;
-    state.loggingIn = false;
+    ui.loginButton.disabled = ui.windowsLoginButton.disabled = false;
+    signingIn = false;
   }
 }
 
-function disableWriteActions() {
-  // Disable all write actions for read-only users
-  document.querySelectorAll("button[data-write-action]").forEach(btn => {
-    btn.disabled = true;
-    btn.title = "Salt okunur mod - düzenleme yetkisi yok";
-  });
-  document.querySelectorAll("input[data-write-action], select[data-write-action], textarea[data-write-action]").forEach(input => {
-    input.disabled = true;
-    input.title = "Salt okunur mod";
-  });
-  document.querySelectorAll("form[data-write-action]").forEach(form => {
-    form.addEventListener("submit", (e) => e.preventDefault());
-  });
+function startSession(account) {
+  session = { token: account.token, account, isAdmin: account.consoleRole === "Admin" };
+  ui.accountName.textContent = account.displayName;
+  ui.navigation.hidden = ui.addMachineButton.hidden = !session.isAdmin;
+  ui.passwordForm.hidden = account.isActiveDirectoryUser;
+  ui.loginView.hidden = true;
+  ui.dashboardView.hidden = false;
+  openPage("machines");
+  refreshTimer = setInterval(refreshMachines, REFRESH_INTERVAL);
 }
 
-function onLogout() {
-  window.clearInterval(state.refreshTimer);
-  state.refreshTimer = null;
-  state.sessionGeneration++;
-  state.token = null;
-  state.profile = null;
-  state.isConsoleAdmin = false;
-  state.adConfig = null;
-  state.adUserSearchResults = [];
-  state.authGroupSearchResults = [];
-  state.machineUserSearchResults = [];
-  state.machineGroupSearchResults = [];
-  state.adminAccessGroups = [];
-  state.selectedMachineUsers.clear();
-  state.selectedMachineGroups.clear();
-  resetMachineEditor();
-  resetPageState();
-  clearDynamicLists();
-  renderSelectedMachineUsers();
-  renderSelectedMachineGroups();
-  ui.usersFilterInput.value = "";
-  ui.usersSourceFilter.value = "ad";
-  ui.desktopList.replaceChildren();
-  state.desktops.page = 1;
-  state.desktops.search = "";
-  ui.desktopsFilterInput.value = "";
-  state.totalUserCount = 0;
-  ui.createUserForm.reset();
-  document.querySelectorAll("[data-admin-only]").forEach(element => element.classList.add("hidden"));
-  document.querySelectorAll("[data-console-admin-only]").forEach(element => element.classList.add("hidden"));
-  document.querySelectorAll("[data-console-read-only]").forEach(element => element.classList.remove("hidden"));
-  ui.authUsersFilterInput.value = "";
-  ui.machinesFilterInput.value = "";
-  ui.machineUserSearchInput.value = "";
-  ui.machineGroupSearchInput.value = "";
-  ui.authGroupSearchInput.value = "";
-  ui.adUserSearchInput.value = "";
-
-  ui.passwordInput.value = "";
-  ui.changePasswordForm.reset();
-  ui.adBindPasswordInput.value = "";
-  ui.adConfigInfo.textContent = "";
-  ui.globalError.textContent = "";
-  ui.dashboardView.classList.add("hidden");
-  ui.loginView.classList.remove("hidden");
+/** Also removes everything about the person and the machines from the page. */
+function signOut(message = "", isError = true) {
+  session = null;
+  clearInterval(refreshTimer);
+  directory = { enabled: false };
+  document.querySelectorAll("dialog[open]").forEach(dialog => dialog.close());
+  document.querySelectorAll("form").forEach(form => form.reset());
+  machines.clear();
+  users.clear();
+  clearMachineForm();
+  directoryPicker.clear();
+  ui.adminGroupList.replaceChildren();
+  ui.accountName.textContent = ui.notice.textContent = ui.error.textContent = "";
+  ui.dashboardView.hidden = true;
+  ui.loginView.hidden = false;
+  showLoginMessage(message, isError);
+  loadLoginOptions();
+  ui.usernameInput.focus();
 }
 
-async function onChangePassword(event) {
-  event.preventDefault();
-  await runSafely(async () => {
-    const result = await apiRequest("/account/password", {
-      method: "POST",
-      body: {
-        currentPassword: ui.currentPasswordInput.value,
-        newPassword: ui.newAccountPasswordInput.value
-      }
-    });
-    onLogout();
-    ui.loginError.textContent = result.message;
-  });
+// ---------------------------------------------------------------------------------------------- Pages and lists
+
+const pages = {
+  machines: async () => {
+    if (session.isAdmin) await loadDirectory();
+    await machines.load();
+  },
+  users: () => Promise.all([users.load(), loadAdminGroups()]),
+  settings: () => Promise.all([loadDirectory(), loadLoginOptions()])
+};
+
+function openPage(name) {
+  currentPage = name;
+  for (const page of Object.keys(pages)) ui[`page-${page}`].hidden = page !== name;
+  for (const link of ui.navigation.children) link.ariaCurrent = link.dataset.page === name ? "page" : null;
+  return run(pages[name]);
 }
 
-function resetPageState() {
-  state.users.page = 1;
-  state.users.search = "";
-  state.users.source = "ad";
-  state.authUsers.page = 1;
-  state.authUsers.search = "";
-  state.machines.page = 1;
-  state.machines.search = "";
-}
-
-function clearDynamicLists() {
-  ui.usersList.innerHTML = "";
-  ui.authorizationUsersList.innerHTML = "";
-  ui.authGroupSearchResults.innerHTML = "";
-  ui.adminAccessGroupsList.innerHTML = "";
-  ui.machineUserSearchResults.innerHTML = "";
-  ui.machineGroupSearchResults.innerHTML = "";
-  ui.selectedMachineUsers.innerHTML = "";
-  ui.selectedMachineGroups.innerHTML = "";
-  ui.machinesList.innerHTML = "";
-  ui.adSearchResults.innerHTML = "";
-  ui.machineCreateInfo.textContent = "";
-}
-
-async function refreshAll() {
-  if (!state.isConsoleAdmin || state.activePage === "desktops") {
-    await loadDesktops();
-    return;
-  }
-  await Promise.all([
-    loadAdConfig(),
-    loadUsers(),
-    loadAuthUsers(),
-    loadMachines(),
-    loadAdminAccessGroups(),
-    loadUserTotal()
-  ]);
-
-  renderOverview();
-}
-
-function setActivePage(pageName) {
-  // Check if user has access to this page
-  const isAdmin = state.isConsoleAdmin;
-
-  // Admin-only pages
-  const adminOnlyPages = ["local", "overview", "users", "authorization", "machines", "ad", "firewall", "installation"];
-  const readOnlyPages = ["desktops"]; // Read-only users can only access this
-
-  if (!state.isConsoleAdmin && adminOnlyPages.includes(pageName)) {
-    pageName = "desktops";
-  }
-
-  state.activePage = pageName;
-  Object.entries(ui.pages).forEach(([name, element]) => {
-    element.classList.toggle("hidden", name !== pageName);
-  });
-
-  ui.navLinks.forEach(link => {
-    link.classList.toggle("active", link.dataset.page === pageName);
-  });
-
-  ui.pageTitle.textContent = PAGE_TITLES[pageName] ?? "BeRDP Admin";
-}
-
-async function applyDesktopsFilter() {
-  state.desktops.search = ui.desktopsFilterInput.value.trim();
-  state.desktops.page = 1;
-  await loadDesktops();
-}
-
-async function loadDesktops(page = state.desktops.page) {
-  const generation = state.sessionGeneration;
-  if (state.desktops.loadingGeneration === generation) return;
-  state.desktops.loadingGeneration = generation;
-  try {
-    const requestedPage = Math.max(1, page);
-    const isAdmin = state.isConsoleAdmin;
-
-    // Admin users see all machines without assignedOnly filter
-    // Read-only users see only their assigned machines
-    const machines = await apiRequest(`/machines?${toQueryString({
-      skip: (requestedPage - 1) * state.desktops.pageSize,
-      take: state.desktops.pageSize,
-      assignedOnly: false,
-      search: state.desktops.search
-    })}`);
-    if (!Array.isArray(machines)) throw new Error("Sunucu geçerli bir masaüstü listesi döndürmedi.");
-    state.desktops.page = requestedPage;
-    ui.desktopList.replaceChildren();
-    if (machines.length === 0) {
-      ui.desktopList.appendChild(createHintElement("Makine bulunamadı."));
-    }
-    for (const machine of machines) {
-      const card = document.createElement("article");
-      card.className = "list-item";
-
-      const topRow = document.createElement("div");
-      topRow.className = "row wrap";
-
-      const title = document.createElement("strong");
-      title.textContent = machine.name;
-      topRow.appendChild(title);
-
-      const status = document.createElement("span");
-      status.className = `status ${machine.isOnline ? "online" : "offline"}`;
-      status.textContent = machine.isOnline ? "RDP erişilebilir" : "RDP erişilemiyor";
-      status.title = "BeRDP sunucusundan RDP TCP portuna erişim. İstemci ağındaki erişim farklı olabilir.";
-      topRow.appendChild(status);
-      card.appendChild(topRow);
-
-      const detail = document.createElement("div");
-      detail.className = "hint";
-      detail.textContent = `Makine: ${machine.name} | Domain: ${machine.rdpHostName ?? "-"} | IP: ${machine.ipAddress} | Port: ${machine.rdpPort} | Kullanıcı: ${machine.assignedUserCount ?? 0} | AD Grup: ${machine.assignedAdGroupCount ?? 0}`;
-      card.appendChild(detail);
-
-      if (machine.assignedUserDisplayNames && machine.assignedUserDisplayNames.length > 0) {
-        const userDetail = document.createElement("div");
-        userDetail.className = "hint";
-        userDetail.textContent = `Atanmış kullanıcılar: ${machine.assignedUserDisplayNames.join(", ")}`;
-        card.appendChild(userDetail);
-      }
-
-      if (machine.assignedUsernames && machine.assignedUsernames.length > 0) {
-        const usernameDetail = document.createElement("div");
-        usernameDetail.className = "hint";
-        usernameDetail.textContent = `Kullanıcı adları: ${machine.assignedUsernames.join(", ")}`;
-        card.appendChild(usernameDetail);
-      }
-
-      if (machine.assignedAdGroups && machine.assignedAdGroups.length > 0) {
-        const adGroupDetail = document.createElement("div");
-        adGroupDetail.className = "hint";
-        adGroupDetail.textContent = `Atanmış AD grupları: ${machine.assignedAdGroups.join(", ")}`;
-        card.appendChild(adGroupDetail);
-      }
-
-      // Connection button - only show if user has access
-      if (!state.isConsoleAdmin) {
-        const connect = document.createElement("button");
-        connect.type = "button";
-        connect.textContent = "Tarayıcı ile Bağlan";
-        connect.addEventListener("click", () => launchBrowserSession(machine.id, connect));
-        card.appendChild(connect);
-      }
-
-      ui.desktopList.appendChild(card);
-    }
-    ui.desktopsPageInfo.textContent = `Sayfa ${requestedPage} · ${machines.length} makine`;
-    ui.desktopsPrevButton.disabled = requestedPage === 1;
-    ui.desktopsNextButton.disabled = machines.length < state.desktops.pageSize;
-  } finally {
-    if (state.desktops.loadingGeneration === generation) {
-      state.desktops.loadingGeneration = null;
-    }
-  }
-}
-
-async function launchBrowserSession(machineId, button) {
-  if (button.disabled) return;
-  button.disabled = true;
-  // Open during the user gesture; asynchronous popup creation is blocked by browsers.
-  const tab = window.open("about:blank", "_blank");
-  try {
-    if (!tab) throw new Error("Bağlantı penceresi engellendi. Bu site için açılır pencereye izin verin.");
-    tab.opener = null;
-    const result = await apiRequest(`/machines/${encodeURIComponent(machineId)}/browser-session`, { method: "POST" });
-    const destination = new URL(result.launchUrl);
-    if (destination.protocol !== "https:" || destination.username || destination.password) {
-      throw new Error("Sunucu güvenli bir gateway adresi döndürmedi.");
-    }
-    if (tab.closed) throw new Error("Bağlantı penceresi kapatıldı. Yeniden deneyin.");
-    tab.location.replace(destination.href);
-  } catch (error) {
-    if (tab && !tab.closed) tab.close();
-    if (!(error instanceof SessionChangedError)) {
-      (state.token ? ui.globalError : ui.loginError).textContent = getErrorMessage(error);
-    }
-  } finally { button.disabled = false; }
-}
-
-async function onCreateLocalUser(event) {
-  event.preventDefault();
-  await runSafely(async () => {
-    await apiRequest("/users", {
-      method: "POST",
-      body: {
-        username: ui.newUsername.value.trim(),
-        displayName: ui.newDisplayName.value.trim(),
-        password: ui.newPassword.value,
-        isAdmin: false
-      }
-    });
-
-    ui.createUserForm.reset();
-    await Promise.all([loadUsers(), loadAuthUsers(), loadUserTotal()]);
-    renderOverview();
-  });
-}
-
-async function loadUserTotal() {
-  const response = await apiRequest(`/admin/users?${toQueryString({ page: 1, pageSize: 10 })}`);
-  state.totalUserCount = response.totalCount ?? 0;
-}
-
-async function loadUsers() {
-  const response = await apiRequest(`/admin/users?${toQueryString({
-    page: state.users.page,
-    pageSize: state.users.pageSize,
-    search: state.users.search,
-    source: state.users.source
-  })}`);
-
-  state.users.items = response.items ?? [];
-  state.users.totalCount = response.totalCount ?? 0;
-  state.users.page = response.page ?? state.users.page;
-  state.users.pageSize = response.pageSize ?? state.users.pageSize;
-  renderUsers();
-}
-
-function renderUsers() {
-  ui.usersList.innerHTML = "";
-  const totalPages = calculateTotalPages(state.users.totalCount, state.users.pageSize);
-  ui.usersPageInfo.textContent = `Sayfa ${state.users.page}/${totalPages} - Toplam: ${state.users.totalCount}`;
-  ui.usersPrevPageButton.disabled = state.users.page <= 1;
-  ui.usersNextPageButton.disabled = state.users.page >= totalPages;
-
-  if (state.users.items.length === 0) {
-    ui.usersList.appendChild(createHintElement("Kullanıcı bulunamadı."));
-    return;
-  }
-
-  for (const user of state.users.items) {
-    const card = document.createElement("article");
-    card.className = "user-card";
-
-    const topRow = document.createElement("div");
-    topRow.className = "row wrap";
-
-    const title = document.createElement("strong");
-    title.textContent = `${user.displayName} (${user.username})`;
-    topRow.appendChild(title);
-
-    const badges = document.createElement("div");
-    badges.className = "row wrap";
-    badges.appendChild(makeBadge(user.isActiveDirectoryUser ? "AD" : "LOCAL", user.isActiveDirectoryUser ? "ad" : "local"));
-    badges.appendChild(makeBadge(user.isAdmin ? "ADMIN" : "STANDARD", user.isAdmin ? "admin" : "standard"));
-    topRow.appendChild(badges);
-    card.appendChild(topRow);
-
-    if (user.userPrincipalName || user.domainName) {
-      const info = document.createElement("div");
-      info.className = "hint";
-      info.textContent = `Domain: ${user.domainName ?? "-"} | UPN: ${user.userPrincipalName ?? "-"}`;
-      card.appendChild(info);
-    }
-
-    if (user.lastLoginAtUtc) {
-      const lastLogin = document.createElement("div");
-      lastLogin.className = "hint";
-      lastLogin.textContent = `Son giriş: ${new Date(user.lastLoginAtUtc).toLocaleString("tr-TR")}`;
-      card.appendChild(lastLogin);
-    }
-
-    if (state.profile?.userId !== user.id) {
-      const actionRow = document.createElement("div");
-      actionRow.className = "row";
-      const deleteButton = document.createElement("button");
-      deleteButton.type = "button";
-      deleteButton.className = "danger";
-      deleteButton.textContent = "Kullanıcıyı Sil";
-      deleteButton.addEventListener("click", () => runSafely(async () => {
-        if (!window.confirm(`${user.displayName} (${user.username}) silinsin mi? Bu kullanıcının bireysel makine atamaları da kaldırılır.`)) return;
-        await deleteUser(user.id);
+/** A searchable list that grows on demand. It is always read from the start, so rows never repeat or go missing. */
+function createList({ rows, count, empty, more, search, find, row, emptyText }) {
+  let size = PAGE_SIZE;
+  let turn = 0;
+  let shown = null;
+  const list = {
+    async load() {
+      const current = ++turn;
+      const { items, totalCount } = await find(search.value.trim(), size);
+      if (current !== turn) return;
+      count.textContent = totalCount ?? items.length;
+      empty.hidden = items.length > 0;
+      empty.textContent = search.value.trim() ? "Aramanızla eşleşen kayıt bulunamadı." : emptyText();
+      more.hidden = size >= MAX_PAGE_SIZE || (totalCount === undefined ? items.length < size : items.length >= totalCount);
+      // An unchanged list stays as it is: the periodic refresh must not disturb what someone is doing in it.
+      const content = JSON.stringify(items);
+      if (content === shown) return;
+      shown = content;
+      const focused = rows.contains(document.activeElement) ? document.activeElement.closest("tr").dataset.id : null;
+      rows.replaceChildren(...items.map(item => {
+        const created = row(item);
+        created.dataset.id = item.id;
+        return created;
       }));
-      actionRow.appendChild(deleteButton);
-      card.appendChild(actionRow);
+      if (focused) [...rows.children].find(x => x.dataset.id === focused)?.querySelector("button")?.focus();
+    },
+    clear() {
+      turn++;
+      size = PAGE_SIZE;
+      shown = null;
+      rows.replaceChildren();
+      search.value = count.textContent = empty.textContent = "";
+      more.hidden = true;
     }
-
-    ui.usersList.appendChild(card);
-  }
-}
-
-async function applyUsersFilter() {
-  state.users.search = ui.usersFilterInput.value.trim();
-  state.users.source = ui.usersSourceFilter.value;
-  state.users.page = 1;
-  await loadUsers();
-}
-
-async function deleteUser(userId) {
-  await apiRequest(`/users/${userId}`, { method: "DELETE" });
-  if (state.selectedMachineUsers.has(userId)) {
-    state.selectedMachineUsers.delete(userId);
-    renderSelectedMachineUsers();
-  }
-
-  await Promise.all([loadUsers(), loadAuthUsers(), loadUserTotal()]);
-  renderOverview();
-}
-
-async function loadAuthUsers() {
-  const response = await apiRequest(`/admin/users?${toQueryString({
-    page: state.authUsers.page,
-    pageSize: state.authUsers.pageSize,
-    search: state.authUsers.search
-  })}`);
-
-  state.authUsers.items = response.items ?? [];
-  state.authUsers.totalCount = response.totalCount ?? 0;
-  state.authUsers.page = response.page ?? state.authUsers.page;
-  state.authUsers.pageSize = response.pageSize ?? state.authUsers.pageSize;
-  renderAuthorizationUsers();
-}
-
-function renderAuthorizationUsers() {
-  ui.authorizationUsersList.innerHTML = "";
-  const totalPages = calculateTotalPages(state.authUsers.totalCount, state.authUsers.pageSize);
-  ui.authUsersPageInfo.textContent = `Sayfa ${state.authUsers.page}/${totalPages} - Toplam: ${state.authUsers.totalCount}`;
-  ui.authUsersPrevPageButton.disabled = state.authUsers.page <= 1;
-  ui.authUsersNextPageButton.disabled = state.authUsers.page >= totalPages;
-
-  if (state.authUsers.items.length === 0) {
-    ui.authorizationUsersList.appendChild(createHintElement("Kullanıcı bulunamadı."));
-    return;
-  }
-
-  for (const user of state.authUsers.items) {
-    const card = document.createElement("article");
-    card.className = "list-item";
-
-    const topRow = document.createElement("div");
-    topRow.className = "row wrap";
-
-    const userText = document.createElement("strong");
-    userText.textContent = `${user.displayName} (${user.username})`;
-    topRow.appendChild(userText);
-
-    const badges = document.createElement("div");
-    badges.className = "row wrap";
-    badges.appendChild(makeBadge(user.isActiveDirectoryUser ? "AD" : "LOCAL", user.isActiveDirectoryUser ? "ad" : "local"));
-    badges.appendChild(makeBadge(user.isAdmin ? "ADMIN" : "STANDARD", user.isAdmin ? "admin" : "standard"));
-    badges.appendChild(makeBadge(
-      user.isAdmin ? "KONSOL ADMİN" : user.canAccessAdminConsole ? "KONSOL STANDART" : "KONSOL YOK",
-      user.isAdmin ? "admin" : user.canAccessAdminConsole ? "standard" : "local"));
-    topRow.appendChild(badges);
-    card.appendChild(topRow);
-
-    const consoleInfo = document.createElement("div");
-    consoleInfo.className = "hint";
-    consoleInfo.textContent = user.canAccessAdminConsole
-      ? (user.isAdmin
-        ? "Yönetim konsoluna tam yetkiyle girebilir."
-        : "Yönetim konsoluna salt okunur olarak girebilir.")
-      : "Yönetim konsoluna giremez; yalnızca atanmış masaüstlerini kullanabilir.";
-    card.appendChild(consoleInfo);
-
-    const actions = document.createElement("div");
-    actions.className = "row wrap";
-
-    const grantButton = document.createElement("button");
-    grantButton.type = "button";
-    grantButton.textContent = "Admin Yetkisi Ver";
-    grantButton.disabled = user.isAdmin && user.canAccessAdminConsole;
-    grantButton.addEventListener("click", () => runSafely(async () => {
-      await updateUserRole(user.id, true, true);
-    }));
-    actions.appendChild(grantButton);
-
-    const standardButton = document.createElement("button");
-    standardButton.type = "button";
-    standardButton.className = "secondary";
-    standardButton.textContent = "Standart Konsol (Salt Okunur)";
-    standardButton.disabled = !user.isAdmin && user.canAccessAdminConsole;
-    standardButton.addEventListener("click", () => runSafely(async () => {
-      await updateUserRole(user.id, false, true);
-    }));
-    actions.appendChild(standardButton);
-
-    const revokeButton = document.createElement("button");
-    revokeButton.type = "button";
-    revokeButton.className = "danger";
-    revokeButton.textContent = "Konsol Erişimini Kaldır";
-    revokeButton.disabled = !user.canAccessAdminConsole;
-    revokeButton.addEventListener("click", () => runSafely(async () => {
-      if (!window.confirm(`${user.displayName} kullanıcısının yönetim konsolu erişimi kaldırılsın mı?`)) return;
-      await updateUserRole(user.id, false, false);
-    }));
-    actions.appendChild(revokeButton);
-
-    card.appendChild(actions);
-    ui.authorizationUsersList.appendChild(card);
-  }
-}
-
-async function applyAuthUsersFilter() {
-  state.authUsers.search = ui.authUsersFilterInput.value.trim();
-  state.authUsers.page = 1;
-  await loadAuthUsers();
-}
-
-async function updateUserRole(userId, isAdmin, canAccessAdminConsole) {
-  await apiRequest(`/users/${userId}/role`, {
-    method: "PUT",
-    body: { isAdmin, canAccessAdminConsole }
+  };
+  onSearch(search, () => session && run(list.load));
+  more.addEventListener("click", () => {
+    size += PAGE_SIZE;
+    run(list.load);
   });
-
-  await Promise.all([loadUsers(), loadAuthUsers()]);
-  renderOverview();
+  return list;
 }
 
-async function onSearchAuthorizationAdGroups(event) {
-  event.preventDefault();
-  await runSafely(async () => {
-    const query = ui.authGroupSearchInput.value.trim();
-    if (query.length < 2) {
-      throw new Error("AD grup araması için en az 2 karakter girin.");
-    }
+// ---------------------------------------------------------------------------------------------- Machines
 
-    const groups = await apiRequest(`/ad/groups?${toQueryString({ query, limit: 50 })}`);
-    state.authGroupSearchResults = groups;
-    renderAuthorizationGroupSearchResults();
-  });
+const machines = createList({
+  rows: ui.machineList, count: ui.machineCount, empty: ui.machineEmpty, more: ui.moreMachinesButton, search: ui.machineSearch,
+  find: async (search, size) => session.isAdmin
+    ? request(`/admin/machines?${query({ page: 1, pageSize: size, search })}`)
+    : { items: await request(`/machines?${query({ skip: 0, take: size, assignedOnly: false, search })}`) },
+  row: machineRow,
+  emptyText: () => !session.isAdmin ? "Henüz makine yok."
+    : directory.enabled ? "Henüz makine yok. “Makine ekle” ile başlayın."
+    : "Henüz makine yok. Domain kullanıcıları için önce Ayarlar'da Active Directory'yi açın, sonra “Makine ekle” ile başlayın."
+});
+
+function machineRow(machine) {
+  const port = machine.rdpPort === DEFAULT_RDP_PORT ? "" : `:${machine.rdpPort}`;
+  const people = [...machine.assignedAdGroups ?? [], ...machine.assignedUserDisplayNames ?? []];
+  const names = people.slice(0, 3).map(name => name.split("\\").at(-1)).join(", ");
+  const connect = machine.canOpenInBrowser &&
+    button("Tarayıcıda aç", `${machine.name} makinesini tarayıcıda aç`, () => openInBrowser(machine.id, connect));
+  return element("tr", {},
+    element("td", {}, element("strong", {}, machine.name), element("span", { className: "hint" }, (machine.rdpHostName ?? machine.ipAddress) + port)),
+    element("td", { title: people.join("\n") }, people.length === 0 ? element("span", { className: "hint" }, "Kimse")
+      : people.length > 3 ? `${names} ve ${people.length - 3} kişi/grup daha` : names),
+    element("td", {}, element("span", { className: machine.isOnline ? "status online" : "status",
+      title: "BeRDP sunucusunun gördüğü durum. Kullanıcının ağından erişim farklı olabilir." }, machine.isOnline ? "Erişilebilir" : "Erişilemiyor")),
+    element("td", { className: "row-actions" }, connect,
+      session.isAdmin && button("Düzenle", `${machine.name} makinesini düzenle`, () => run(() => editMachine(machine.id)))));
 }
 
-function renderAuthorizationGroupSearchResults() {
-  ui.authGroupSearchResults.innerHTML = "";
-  if (state.authGroupSearchResults.length === 0) {
-    ui.authGroupSearchResults.appendChild(createHintElement("Sonuç bulunamadı."));
-    return;
-  }
+let connectionLost = false;
 
-  for (const group of state.authGroupSearchResults) {
-    const row = document.createElement("article");
-    row.className = "result-row";
-
-    const top = document.createElement("div");
-    top.className = "row wrap";
-    const title = document.createElement("strong");
-    title.textContent = `${group.domainName}\\${group.groupName}`;
-    top.appendChild(title);
-
-    const addButton = document.createElement("button");
-    addButton.type = "button";
-    addButton.textContent = "Admin Grubu Olarak Ekle";
-    addButton.addEventListener("click", () => runSafely(async () => {
-      await addAdminAccessGroup(group);
-    }));
-    top.appendChild(addButton);
-    row.appendChild(top);
-
-    ui.authGroupSearchResults.appendChild(row);
-  }
-}
-
-async function loadAdminAccessGroups() {
-  const groups = await apiRequest("/admin/access-groups");
-  state.adminAccessGroups = groups ?? [];
-  renderAdminAccessGroups();
-}
-
-function renderAdminAccessGroups() {
-  ui.adminAccessGroupsList.innerHTML = "";
-  if (state.adminAccessGroups.length === 0) {
-    ui.adminAccessGroupsList.appendChild(createHintElement("Henüz AD grup yetkisi tanımlanmadı."));
-    return;
-  }
-
-  for (const group of state.adminAccessGroups) {
-    const row = document.createElement("article");
-    row.className = "list-item";
-
-    const top = document.createElement("div");
-    top.className = "row wrap";
-
-    const title = document.createElement("strong");
-    title.textContent = group.domainName
-      ? `${group.domainName}\\${group.groupName}`
-      : group.groupName;
-    top.appendChild(title);
-
-    const removeButton = document.createElement("button");
-    removeButton.type = "button";
-    removeButton.className = "danger";
-    removeButton.textContent = "Kaldır";
-    removeButton.addEventListener("click", () => runSafely(async () => {
-      if (!window.confirm(`${title.textContent} grubunun yönetici yetkisi kaldırılsın mı?`)) return;
-      await apiRequest(`/admin/access-groups/${group.id}`, { method: "DELETE" });
-      await loadAdminAccessGroups();
-      renderOverview();
-    }));
-    top.appendChild(removeButton);
-    row.appendChild(top);
-    ui.adminAccessGroupsList.appendChild(row);
+/** Keeps the reachability up to date without disturbing whoever is using the page. */
+async function refreshMachines() {
+  if (currentPage !== "machines" || document.hidden || document.querySelector("dialog[open]")) return;
+  try {
+    await machines.load();
+    if (connectionLost) ui.error.textContent = "";
+    connectionLost = false;
+  } catch (error) {
+    if (error instanceof SessionEnded) return;
+    ui.error.textContent = error.message;
+    connectionLost = true;
   }
 }
 
-async function addAdminAccessGroup(group) {
-  await apiRequest("/admin/access-groups", {
-    method: "POST",
-    body: {
-      groupName: group.groupName,
-      domainName: group.domainName
+async function openInBrowser(machineId, connect) {
+  // Browsers allow a new page only while the click is being handled, so it opens before the server has answered.
+  const page = window.open("about:blank", "_blank");
+  connect.disabled = true;
+  await run(async () => {
+    if (!page) throw new Error("Tarayıcı yeni sayfayı engelledi. Bu site için açılır pencerelere izin verin.");
+    page.opener = null;
+    try {
+      const { launchUrl } = await request(`/machines/${machineId}/browser-session`, { method: "POST" });
+      if (!launchUrl.startsWith("https://")) throw new Error("Tarayıcı bağlantısının adresi HTTPS değil. Sunucu ayarını düzeltin.");
+      page.location.replace(launchUrl);
+    } catch (error) {
+      page.close();
+      throw error;
     }
   });
-
-  await loadAdminAccessGroups();
-  renderOverview();
+  connect.disabled = false;
 }
 
-async function loadMachines() {
-  const response = await apiRequest(`/admin/machines?${toQueryString({
-    page: state.machines.page,
-    pageSize: state.machines.pageSize,
-    search: state.machines.search
-  })}`);
+/** The machine in the form, or null for a new one, and everyone who may connect to it. */
+let editedMachine = null;
+const access = new Map();
 
-  state.machines.items = response.items ?? [];
-  state.machines.totalCount = response.totalCount ?? 0;
-  state.machines.page = response.page ?? state.machines.page;
-  state.machines.pageSize = response.pageSize ?? state.machines.pageSize;
-  renderMachines();
+function clearMachineForm() {
+  editedMachine = null;
+  ui.machineForm.reset();
+  access.clear();
+  accessPicker.clear();
+  ui.machineAccess.replaceChildren();
+  ui.machineError.textContent = "";
 }
 
-function renderMachines() {
-  ui.machinesList.innerHTML = "";
-  const totalPages = calculateTotalPages(state.machines.totalCount, state.machines.pageSize);
-  ui.machinesPageInfo.textContent = `Sayfa ${state.machines.page}/${totalPages} - Toplam: ${state.machines.totalCount}`;
-  ui.machinesPrevPageButton.disabled = state.machines.page <= 1;
-  ui.machinesNextPageButton.disabled = state.machines.page >= totalPages;
-
-  if (state.machines.items.length === 0) {
-    ui.machinesList.appendChild(createHintElement("Makine bulunamadı."));
-    return;
+function openMachineForm(machine = null) {
+  clearMachineForm();
+  editedMachine = machine;
+  ui.machineTitle.textContent = machine?.name ?? "Makine ekle";
+  if (machine) {
+    ui.machineAddress.value = machine.rdpHostName ?? machine.ipAddress;
+    ui.machineName.value = machine.name;
+    ui.machinePort.value = machine.rdpPort;
+    const people = machine.entitledUsers.map(user => knownPerson({ ...user, id: user.userId }));
+    for (const entry of [...machine.entitledAdGroups.map(directoryGroup), ...people]) access.set(entry.key, entry);
+    showAccess();
   }
-
-  for (const machine of state.machines.items) {
-    const card = document.createElement("article");
-    card.className = "machine-card";
-
-    const topRow = document.createElement("div");
-    topRow.className = "row wrap";
-
-    const title = document.createElement("strong");
-    title.textContent = machine.name;
-    topRow.appendChild(title);
-
-    const status = document.createElement("span");
-    status.className = `status ${machine.isOnline ? "online" : "offline"}`;
-    status.textContent = machine.isOnline ? "RDP erişilebilir" : "RDP erişilemiyor";
-    status.title = "BeRDP sunucusundan RDP TCP portuna erişim. İstemci ağındaki erişim farklı olabilir.";
-    topRow.appendChild(status);
-    card.appendChild(topRow);
-
-    const detail = document.createElement("div");
-    detail.className = "hint";
-    detail.textContent = `${machine.rdpHostName ?? machine.ipAddress}:${machine.rdpPort} | IP: ${machine.ipAddress} | Kullanıcı: ${machine.assignedUserCount ?? 0} | AD Grup: ${machine.assignedAdGroupCount ?? 0}`;
-    card.appendChild(detail);
-
-    const userDetail = document.createElement("div");
-    userDetail.className = "hint";
-    userDetail.textContent = `Entitled kullanıcılar: ${formatNamePreview(machine.assignedUserDisplayNames, 6)}`;
-    card.appendChild(userDetail);
-
-    const adGroupDetail = document.createElement("div");
-    adGroupDetail.className = "hint";
-    adGroupDetail.textContent = `Entitled AD grupları: ${formatNamePreview(machine.assignedAdGroups, 6)}`;
-    card.appendChild(adGroupDetail);
-
-    const actionRow = document.createElement("div");
-    actionRow.className = "row";
-    const editButton = document.createElement("button");
-    editButton.type = "button";
-    editButton.className = "secondary";
-    editButton.textContent = "Makine ve Erişimleri Düzenle";
-    editButton.addEventListener("click", () => runSafely(() => editMachine(machine.id)));
-    actionRow.appendChild(editButton);
-    const deleteButton = document.createElement("button");
-    deleteButton.type = "button";
-    deleteButton.className = "danger";
-    deleteButton.textContent = "Makineyi Sil";
-    deleteButton.addEventListener("click", () => runSafely(async () => {
-      if (!window.confirm(`${machine.name} makinesi ve tüm erişim atamaları silinsin mi?`)) return;
-      await apiRequest(`/machines/${machine.id}`, { method: "DELETE" });
-      if (state.editingMachineId === machine.id) resetMachineEditor();
-      await loadMachines();
-      renderOverview();
-    }));
-    actionRow.appendChild(deleteButton);
-    card.appendChild(actionRow);
-
-    ui.machinesList.appendChild(card);
-  }
-}
-
-async function applyMachinesFilter() {
-  state.machines.search = ui.machinesFilterInput.value.trim();
-  state.machines.page = 1;
-  await loadMachines();
+  // A name or a port that was chosen by hand should not be overlooked.
+  const usualName = (machine?.rdpHostName?.split(".")[0] ?? machine?.ipAddress ?? "").toUpperCase();
+  ui.machineOptions.open = !!machine && (machine.rdpPort !== DEFAULT_RDP_PORT || machine.name.toUpperCase() !== usualName);
+  ui.deleteMachineButton.hidden = !machine;
+  showAddressHint();
+  ui.machineDialog.showModal();
 }
 
 async function editMachine(id) {
-  if (state.savingMachine) throw new Error("Mevcut kaydetme işleminin bitmesini bekleyin.");
-  const details = await apiRequest(`/admin/machines/${id}`);
-  resetMachineEditor();
-  state.editingMachineId = id;
-  ui.newMachineName.value = details.name;
-  ui.newMachineIp.value = details.ipAddress;
-  ui.newMachineRdpHostName.value = details.rdpHostName ?? "";
-  ui.newMachinePort.value = details.rdpPort;
-  for (const user of details.entitledUsers) {
-    state.selectedMachineUsers.set(user.userId, { ...user, id: user.userId });
-  }
-  for (const group of details.entitledAdGroups) {
-    state.selectedMachineGroups.set(toGroupKey(group.groupName, group.domainName), group);
-  }
-  renderSelectedMachineUsers();
-  renderSelectedMachineGroups();
-  ui.cancelMachineEditButton.classList.remove("hidden");
-  ui.machineCreateInfo.textContent = `"${details.name}" düzenleniyor. Kaydetmek mevcut erişim listesini seçiminizle değiştirir.`;
-  ui.newMachineName.focus();
+  openMachineForm(await request(`/admin/machines/${id}`));
 }
 
-async function onSearchMachineUsers(event) {
-  event.preventDefault();
-  await runSafely(async () => {
-    const query = ui.machineUserSearchInput.value.trim();
-    if (query.length < 2) {
-      throw new Error("Kullanıcı araması için en az 2 karakter girin.");
+function showAddressHint() {
+  ui.machineAddressHint.hidden = !/^\s*(\d+\.){3}\d+\s*$|:/.test(ui.machineAddress.value);
+}
+
+function showAccess() {
+  ui.machineAccess.replaceChildren(...Array.from(access.values(), entry => element("li", { title: entry.detail }, entry.name,
+    button("×", `${entry.name} erişimini kaldır`, () => {
+      access.delete(entry.key);
+      showAccess();
+      accessPicker.show();
+    }))));
+}
+
+function saveMachine() {
+  return run(async () => {
+    // People picked from the directory become BeRDP users only now, so leaving the form changes nothing.
+    for (const entry of access.values()) {
+      if (entry.account) entry.id ??= (await addDirectoryUser(entry.account)).id;
     }
-
-    const users = await apiRequest(`/users?${toQueryString({
-      search: query,
-      source: "ad",
-      skip: 0,
-      take: 100
-    })}`);
-
-    state.machineUserSearchResults = users ?? [];
-    renderMachineUserSearchResults();
-  });
-}
-
-function renderMachineUserSearchResults() {
-  ui.machineUserSearchResults.innerHTML = "";
-  if (state.machineUserSearchResults.length === 0) {
-    ui.machineUserSearchResults.appendChild(createHintElement("Kullanıcı bulunamadı."));
-    return;
-  }
-
-  for (const user of state.machineUserSearchResults) {
-    const row = document.createElement("article");
-    row.className = "result-row";
-
-    const top = document.createElement("div");
-    top.className = "row wrap";
-
-    const title = document.createElement("strong");
-    title.textContent = `${user.displayName} (${user.username})`;
-    top.appendChild(title);
-
-    const selected = state.selectedMachineUsers.has(user.id);
-    const toggleButton = document.createElement("button");
-    toggleButton.type = "button";
-    toggleButton.className = selected ? "secondary" : "";
-    toggleButton.textContent = selected ? "Çıkar" : "Entitlement'a Ekle";
-    toggleButton.addEventListener("click", () => {
-      if (selected) {
-        state.selectedMachineUsers.delete(user.id);
-      } else {
-        state.selectedMachineUsers.set(user.id, user);
+    const entries = [...access.values()];
+    const saved = await request(editedMachine ? `/machines/${editedMachine.id}` : "/machines", {
+      method: editedMachine ? "PUT" : "POST",
+      body: {
+        address: ui.machineAddress.value.trim(),
+        name: ui.machineName.value.trim() || null,
+        rdpPort: Number(ui.machinePort.value),
+        entitledUserIds: entries.filter(x => x.id).map(x => x.id),
+        entitledAdGroups: entries.filter(x => x.group).map(x => x.group)
       }
-
-      renderMachineUserSearchResults();
-      renderSelectedMachineUsers();
     });
-    top.appendChild(toggleButton);
-    row.appendChild(top);
-    ui.machineUserSearchResults.appendChild(row);
-  }
+    ui.machineDialog.close();
+    await machines.load();
+    ui.notice.textContent = `${saved.name ?? editedMachine.name} kaydedildi.`;
+  }, ui.machineError);
 }
 
-function renderSelectedMachineUsers() {
-  ui.selectedMachineUsers.innerHTML = "";
-  if (state.selectedMachineUsers.size === 0) {
-    ui.selectedMachineUsers.appendChild(createHintElement("Seçili kullanıcı yok."));
-    return;
-  }
-
-  for (const user of state.selectedMachineUsers.values()) {
-    const chip = document.createElement("span");
-    chip.className = "chip";
-    chip.textContent = `${user.displayName} (${user.username})`;
-
-    const removeButton = document.createElement("button");
-    removeButton.type = "button";
-    removeButton.className = "secondary";
-    removeButton.textContent = "x";
-    removeButton.addEventListener("click", () => {
-      state.selectedMachineUsers.delete(user.id);
-      renderSelectedMachineUsers();
-      renderMachineUserSearchResults();
-    });
-
-    chip.appendChild(removeButton);
-    ui.selectedMachineUsers.appendChild(chip);
-  }
+async function deleteMachine() {
+  const { id, name } = editedMachine;
+  if (!await confirmAction(`${name} silinsin mi? Kimse bu makineye BeRDP ile bağlanamaz.`, "Sil")) return;
+  await run(async () => {
+    await request(`/machines/${id}`, { method: "DELETE" });
+    ui.machineDialog.close();
+    await machines.load();
+    ui.notice.textContent = `${name} silindi.`;
+  }, ui.machineError);
 }
 
-async function onSearchMachineGroups(event) {
-  event.preventDefault();
-  await runSafely(async () => {
-    const query = ui.machineGroupSearchInput.value.trim();
-    if (query.length < 2) {
-      throw new Error("AD grup araması için en az 2 karakter girin.");
-    }
+// ---------------------------------------------------------------------------------------------- Finding people and groups
 
-    const groups = await apiRequest(`/ad/groups?${toQueryString({ query, limit: 100 })}`);
-    state.machineGroupSearchResults = groups ?? [];
-    renderMachineGroupSearchResults();
-  });
-}
+// The key is the same for a person that BeRDP knows and for the directory account behind it.
+const knownPerson = ({ id, username, displayName }) => ({ key: username.toLowerCase(), name: displayName, detail: username, id });
+const directoryPerson = account => {
+  const username = `${account.domainName}\\${account.samAccountName}`;
+  return { key: username.toLowerCase(), name: account.displayName, detail: username, account };
+};
+const directoryGroup = ({ groupName, domainName }) => {
+  const name = domainName ? `${domainName}\\${groupName}` : groupName;
+  return { key: `group ${name}`.toLowerCase(), name: groupName, detail: `${name} (grup)`, group: { groupName, domainName } };
+};
 
-function renderMachineGroupSearchResults() {
-  ui.machineGroupSearchResults.innerHTML = "";
-  if (state.machineGroupSearchResults.length === 0) {
-    ui.machineGroupSearchResults.appendChild(createHintElement("AD grup bulunamadı."));
-    return;
-  }
+const findKnownPeople = async search => (await request(`/users?${query({ search, skip: 0, take: 20 })}`)).map(knownPerson);
+const findDirectoryPeople = async search => (await request(`/ad/users?${query({ query: search, limit: 20 })}`)).map(directoryPerson);
+const findDirectoryGroups = async search => (await request(`/ad/groups?${query({ query: search, limit: 20 })}`)).map(directoryGroup);
+const addDirectoryUser = ({ samAccountName, displayName, domainName, userPrincipalName, sid }) =>
+  request("/users/ad", { method: "POST", body: { samAccountName, displayName, domainName, userPrincipalName, sid, isAdmin: false } });
 
-  for (const group of state.machineGroupSearchResults) {
-    const groupKey = toGroupKey(group.groupName, group.domainName);
-    const selected = state.selectedMachineGroups.has(groupKey);
-    const row = document.createElement("article");
-    row.className = "result-row";
-
-    const top = document.createElement("div");
-    top.className = "row wrap";
-
-    const title = document.createElement("strong");
-    title.textContent = `${group.domainName}\\${group.groupName}`;
-    top.appendChild(title);
-
-    const toggleButton = document.createElement("button");
-    toggleButton.type = "button";
-    toggleButton.className = selected ? "secondary" : "";
-    toggleButton.textContent = selected ? "Çıkar" : "Entitlement'a Ekle";
-    toggleButton.addEventListener("click", () => {
-      if (selected) {
-        state.selectedMachineGroups.delete(groupKey);
-      } else {
-        state.selectedMachineGroups.set(groupKey, {
-          groupName: group.groupName,
-          domainName: group.domainName
-        });
-      }
-
-      renderMachineGroupSearchResults();
-      renderSelectedMachineGroups();
-    });
-    top.appendChild(toggleButton);
-    row.appendChild(top);
-    ui.machineGroupSearchResults.appendChild(row);
-  }
-}
-
-function renderSelectedMachineGroups() {
-  ui.selectedMachineGroups.innerHTML = "";
-  if (state.selectedMachineGroups.size === 0) {
-    ui.selectedMachineGroups.appendChild(createHintElement("Seçili AD grup yok."));
-    return;
-  }
-
-  for (const [groupKey, group] of state.selectedMachineGroups.entries()) {
-    const chip = document.createElement("span");
-    chip.className = "chip";
-    chip.textContent = group.domainName
-      ? `${group.domainName}\\${group.groupName}`
-      : group.groupName;
-
-    const removeButton = document.createElement("button");
-    removeButton.type = "button";
-    removeButton.className = "secondary";
-    removeButton.textContent = "x";
-    removeButton.addEventListener("click", () => {
-      state.selectedMachineGroups.delete(groupKey);
-      renderSelectedMachineGroups();
-      renderMachineGroupSearchResults();
-    });
-    chip.appendChild(removeButton);
-    ui.selectedMachineGroups.appendChild(chip);
-  }
-}
-
-async function onCreateMachine(event) {
-  event.preventDefault();
-  if (state.savingMachine) return;
-  state.savingMachine = true;
-  const saveButton = document.querySelector('button[form="createMachineForm"]');
-  saveButton.disabled = true;
-  try {
-    await runSafely(async () => {
-      const rdpPort = Number(ui.newMachinePort.value);
-      if (!Number.isInteger(rdpPort) || rdpPort < 1 || rdpPort > 65535) {
-        throw new Error("RDP portu 1-65535 arasında bir tam sayı olmalıdır.");
-      }
-
-      const entitledUserIds = Array.from(state.selectedMachineUsers.keys());
-      const entitledAdGroups = Array.from(state.selectedMachineGroups.values()).map(group => ({
-        groupName: group.groupName,
-        domainName: group.domainName
-      }));
-
-      const editingId = state.editingMachineId;
-      await apiRequest(editingId ? `/machines/${editingId}` : "/machines", {
-        method: editingId ? "PUT" : "POST",
-        body: {
-          name: ui.newMachineName.value.trim(),
-          ipAddress: ui.newMachineIp.value.trim(),
-          rdpHostName: ui.newMachineRdpHostName.value.trim() || null,
-          rdpPort,
-          entitledUserIds,
-          entitledAdGroups
+/** A search field whose results are added one by one. */
+function createPicker({ input, hint, results, sources, isAdded, add }) {
+  let turn = 0;
+  let entries = [];
+  const picker = {
+    show() {
+      results.replaceChildren(...entries.map(entry => element("li", {},
+        element("div", {}, element("strong", {}, entry.name), element("span", { className: "hint" }, entry.detail)),
+        isAdded(entry) ? element("span", { className: "hint" }, "Eklendi") : button("Ekle", `${entry.name} ekle`, () => add(entry)))));
+    },
+    async search() {
+      const text = input.value.trim();
+      const current = ++turn;
+      entries = [];
+      if (text.length >= 2) {
+        hint.textContent = "Aranıyor…";
+        const answers = await Promise.allSettled(sources().map(find => find(text)));
+        if (current !== turn) return;
+        for (const entry of answers.flatMap(x => x.value ?? [])) {
+          if (!entries.some(x => x.key === entry.key)) entries.push(entry);
         }
-      });
-
-      resetMachineEditor();
-      ui.machineCreateInfo.textContent = editingId ? "Makine ve erişimleri güncellendi." : "Makine ve erişimleri kaydedildi.";
-
-      await loadMachines();
-      renderOverview();
-    });
-  } finally {
-    state.savingMachine = false;
-    saveButton.disabled = false;
-  }
-}
-
-function resetMachineEditor() {
-  state.editingMachineId = null;
-  ui.createMachineForm.reset();
-  ui.newMachinePort.value = "3389";
-  state.selectedMachineUsers.clear();
-  state.selectedMachineGroups.clear();
-  state.machineUserSearchResults = [];
-  state.machineGroupSearchResults = [];
-  ui.machineUserSearchResults.replaceChildren();
-  ui.machineGroupSearchResults.replaceChildren();
-  ui.cancelMachineEditButton.classList.add("hidden");
-  ui.machineCreateInfo.textContent = "";
-  renderSelectedMachineUsers();
-  renderSelectedMachineGroups();
-}
-
-async function loadAdConfig() {
-  const configResponse = await apiRequest("/ad/config");
-  state.adConfig = configResponse;
-
-  ui.adEnabledInput.checked = !!configResponse.enabled;
-  ui.adDomainInput.value = configResponse.domainName ?? "";
-  ui.adContainerInput.value = configResponse.ldapContainer ?? "";
-  ui.adUseMachineCredentialsInput.checked = !!configResponse.useMachineCredentials;
-  ui.adBindUsernameInput.value = configResponse.bindUsername ?? "";
-  ui.adBindPasswordInput.value = "";
-  ui.adConfigInfo.textContent = configResponse.hasBindPassword
-    ? "Bind parolası kayıtlı. Değiştirmek için yeni değer girin."
-    : "Bind parolası kaydedilmemiş.";
-
-  syncAdCredentialInputsState();
-}
-
-async function onSaveAdConfig(event) {
-  event.preventDefault();
-  await runSafely(async () => {
-    const request = buildAdConfigRequest();
-
-    const saved = await apiRequest("/ad/config", {
-      method: "PUT",
-      body: request
-    });
-
-    state.adConfig = saved;
-    ui.adConfigInfo.textContent = "AD ayarları kaydedildi.";
-    ui.adBindPasswordInput.value = "";
-    syncAdCredentialInputsState();
-    renderOverview();
-  });
-}
-
-async function onTestAdConfig() {
-  await runSafely(async () => {
-    ui.testAdConfigButton.disabled = true;
-    ui.adConfigInfo.textContent = "AD bağlantısı test ediliyor...";
-    try {
-      const result = await apiRequest("/ad/test", {
-        method: "POST",
-        body: buildAdConfigRequest()
-      });
-      ui.adConfigInfo.textContent = result.message;
-    } catch (error) {
-      ui.adConfigInfo.textContent = getErrorMessage(error);
-      throw error;
-    } finally {
-      ui.testAdConfigButton.disabled = false;
+        hint.textContent = answers.find(x => x.reason)?.reason.message ?? (entries.length ? "" : "Eşleşen kişi veya grup bulunamadı.");
+      } else {
+        hint.textContent = "";
+      }
+      picker.show();
+    },
+    clear() {
+      turn++;
+      entries = [];
+      input.value = hint.textContent = "";
+      results.replaceChildren();
     }
-  });
-}
-
-function buildAdConfigRequest() {
-  return {
-    enabled: ui.adEnabledInput.checked,
-    domainName: ui.adDomainInput.value.trim(),
-    ldapContainer: ui.adContainerInput.value.trim(),
-    useMachineCredentials: ui.adUseMachineCredentialsInput.checked,
-    bindUsername: ui.adBindUsernameInput.value.trim(),
-    bindPassword: ui.adBindPasswordInput.value.length === 0 ? null : ui.adBindPasswordInput.value
   };
+  onSearch(input, picker.search);
+  return picker;
 }
 
-async function onSearchAdUsers(event) {
-  event.preventDefault();
-  await runSafely(async () => {
-    const query = ui.adUserSearchInput.value.trim();
-    if (query.length < 2) {
-      throw new Error("AD kullanıcı araması için en az 2 karakter girin.");
-    }
+const accessPicker = createPicker({
+  input: ui.accessSearch, hint: ui.accessHint, results: ui.accessResults,
+  sources: () => directory.enabled ? [findKnownPeople, findDirectoryPeople, findDirectoryGroups] : [findKnownPeople],
+  isAdded: entry => access.has(entry.key),
+  add(entry) {
+    access.set(entry.key, entry);
+    showAccess();
+    accessPicker.show();
+    ui.accessSearch.focus();
+  }
+});
 
-    const users = await apiRequest(`/ad/users?${toQueryString({ query, limit: 50 })}`);
-    state.adUserSearchResults = users ?? [];
-    renderAdUserSearchResults();
+// ---------------------------------------------------------------------------------------------- Users
+
+const users = createList({
+  rows: ui.userList, count: ui.userCount, empty: ui.userEmpty, more: ui.moreUsersButton, search: ui.userSearch,
+  find: (search, size) => request(`/admin/users?${query({ page: 1, pageSize: size, search })}`),
+  row: userRow,
+  emptyText: () => ""
+});
+
+function userRow(user) {
+  const role = user.isAdmin ? "admin" : user.canAccessAdminConsole ? "viewer" : "user";
+  const isSelf = user.id === session.account.userId;
+  const choice = element("select", { ariaLabel: `${user.displayName} yetkisi`, disabled: isSelf },
+    ...Object.entries(ROLES).map(([value, { name }]) => element("option", { value, selected: value === role }, name)));
+  choice.addEventListener("change", async () => {
+    if (!await changeRole(user, ROLES[choice.value])) choice.value = role;
+  });
+  return element("tr", {},
+    element("td", {}, element("strong", {}, user.displayName),
+      element("span", { className: "hint" }, user.isActiveDirectoryUser ? user.username : `${user.username} (yerel hesap)`)),
+    element("td", {}, user.lastLoginAtUtc
+      ? new Date(user.lastLoginAtUtc).toLocaleString("tr-TR", { dateStyle: "short", timeStyle: "short" })
+      : element("span", { className: "hint" }, "Henüz girmedi")),
+    element("td", {}, choice),
+    element("td", { className: "row-actions" }, isSelf
+      ? element("span", { className: "hint" }, "Siz")
+      : button("Sil", `${user.displayName} kullanıcısını sil`, () => deleteUser(user), "danger")));
+}
+
+async function changeRole(user, role) {
+  return await confirmAction(`${user.displayName} için yetki “${role.name}” olsun mu? ${role.meaning}`, "Değiştir") && run(async () => {
+    await request(`/users/${user.id}/role`, { method: "PUT", body: role.rights });
+    await users.load();
+    ui.notice.textContent = `${user.displayName} artık ${role.name.toLocaleLowerCase("tr")}.`;
   });
 }
 
-function renderAdUserSearchResults() {
-  ui.adSearchResults.innerHTML = "";
-  if (state.adUserSearchResults.length === 0) {
-    ui.adSearchResults.appendChild(createHintElement("AD kullanıcı bulunamadı."));
-    return;
-  }
-
-  for (const user of state.adUserSearchResults) {
-    const row = document.createElement("article");
-    row.className = "result-row";
-
-    const top = document.createElement("div");
-    top.className = "row wrap";
-
-    const title = document.createElement("strong");
-    title.textContent = `${user.displayName} (${user.samAccountName})`;
-    top.appendChild(title);
-
-    const addButton = document.createElement("button");
-    addButton.type = "button";
-    addButton.textContent = "Kullanıcı Havuzuna Ekle";
-    addButton.addEventListener("click", () => runSafely(async () => {
-      await apiRequest("/users/ad", {
-        method: "POST",
-        body: {
-          samAccountName: user.samAccountName,
-          displayName: user.displayName,
-          domainName: user.domainName,
-          userPrincipalName: user.userPrincipalName,
-          isAdmin: false
-        }
-      });
-
-      await Promise.all([loadUsers(), loadAuthUsers(), loadUserTotal()]);
-      renderOverview();
-    }));
-    top.appendChild(addButton);
-    row.appendChild(top);
-
-    const info = document.createElement("div");
-    info.className = "hint";
-    info.textContent = `${user.domainName} | ${user.userPrincipalName ?? "UPN yok"}`;
-    row.appendChild(info);
-
-    ui.adSearchResults.appendChild(row);
-  }
-}
-
-function syncAdCredentialInputsState() {
-  const disabled = ui.adUseMachineCredentialsInput.checked;
-  ui.adBindUsernameInput.disabled = disabled;
-  ui.adBindPasswordInput.disabled = disabled;
-}
-
-function renderOverview() {
-  ui.totalUsersStat.textContent = String(state.totalUserCount ?? 0);
-  ui.totalMachinesStat.textContent = String(state.machines.totalCount ?? 0);
-  ui.adminGroupsStat.textContent = String(state.adminAccessGroups.length);
-  ui.adStatusStat.textContent = state.adConfig?.enabled ? "Aktif" : "Pasif";
-}
-
-function onToggleTheme() {
-  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  applyTheme(next);
-  saveTheme(next);
-}
-
-function loadSavedTheme() {
-  try {
-    return localStorage.getItem(THEME_STORAGE_KEY) === "dark" ? "dark" : "light";
-  } catch {
-    return "light";
-  }
-}
-
-function saveTheme(theme) {
-  try {
-    localStorage.setItem(THEME_STORAGE_KEY, theme);
-  } catch {
-    // Storage can be blocked by policy; the theme still applies for this page.
-  }
-}
-
-function applyTheme(theme) {
-  const dark = theme === "dark";
-  document.documentElement.dataset.theme = dark ? "dark" : "light";
-  const label = dark ? "Aydınlık temaya geç" : "Karanlık temaya geç";
-  ui.themeToggleButtons.forEach(button => {
-    button.setAttribute("aria-pressed", String(dark));
-    button.setAttribute("aria-label", label);
-    button.title = label;
+async function deleteUser(user) {
+  if (!await confirmAction(`${user.displayName} silinsin mi? Kişiye verilen makineler de kaldırılır.`, "Sil")) return;
+  await run(async () => {
+    await request(`/users/${user.id}`, { method: "DELETE" });
+    await users.load();
+    ui.notice.textContent = `${user.displayName} silindi.`;
   });
 }
 
-async function changePage(pageState, step, loadAction) {
-  const totalPages = calculateTotalPages(pageState.totalCount, pageState.pageSize);
-  const nextPage = Math.max(1, Math.min(totalPages, pageState.page + step));
-  if (nextPage === pageState.page) {
-    return;
-  }
+/** One window for both: adding people as users, or adding groups whose members are administrators. */
+let addingGroups = false;
+const added = new Set();
 
-  pageState.page = nextPage;
-  await loadAction();
-}
-
-function calculateTotalPages(totalCount, pageSize) {
-  const pages = Math.ceil((totalCount ?? 0) / pageSize);
-  return pages < 1 ? 1 : pages;
-}
-
-function toGroupKey(groupName, domainName) {
-  const normalizedGroup = (groupName ?? "").trim().toLowerCase();
-  const normalizedDomain = (domainName ?? "").trim().toLowerCase();
-  return normalizedDomain.length > 0
-    ? `${normalizedDomain}\\${normalizedGroup}`
-    : normalizedGroup;
-}
-
-function makeBadge(text, extraClass) {
-  const badge = document.createElement("span");
-  badge.className = `badge ${extraClass}`.trim();
-  badge.textContent = text;
-  return badge;
-}
-
-function formatNamePreview(values, visibleCount = 5) {
-  const normalized = (values ?? [])
-    .filter(value => typeof value === "string")
-    .map(value => value.trim())
-    .filter(value => value.length > 0);
-
-  if (normalized.length === 0) {
-    return "-";
-  }
-
-  const preview = normalized.slice(0, visibleCount);
-  const remaining = normalized.length - preview.length;
-  return remaining > 0
-    ? `${preview.join(", ")} +${remaining} daha`
-    : preview.join(", ");
-}
-
-function createHintElement(text) {
-  const item = document.createElement("div");
-  item.className = "hint";
-  item.textContent = text;
-  return item;
-}
-
-function toQueryString(values) {
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(values)) {
-    if (value === undefined || value === null || value === "") {
-      continue;
+const directoryPicker = createPicker({
+  input: ui.directorySearch, hint: ui.directoryHint, results: ui.directoryResults,
+  sources: () => [addingGroups ? findDirectoryGroups : findDirectoryPeople],
+  isAdded: entry => added.has(entry.key),
+  add: entry => run(async () => {
+    if (entry.group) {
+      await request("/admin/access-groups", { method: "POST", body: entry.group });
+      await loadAdminGroups();
+    } else {
+      await addDirectoryUser(entry.account);
+      await users.load();
     }
+    added.add(entry.key);
+    directoryPicker.show();
+  }, ui.userError)
+});
 
-    params.append(key, String(value));
-  }
-
-  return params.toString();
+function openUserDialog(forGroups) {
+  addingGroups = forGroups;
+  added.clear();
+  directoryPicker.clear();
+  ui.localUserForm.reset();
+  ui.userError.textContent = "";
+  ui.userTitle.textContent = forGroups ? "Yönetici grubu ekle" : "Kullanıcı ekle";
+  ui.directorySearch.placeholder = ui.directorySearch.ariaLabel = forGroups ? "Grup adı yazın" : "Kişinin adını yazın";
+  ui.directoryPicker.hidden = !directory.enabled;
+  ui.localUser.hidden = forGroups;
+  ui.localUser.open = !directory.enabled;
+  ui.userDialog.showModal();
 }
 
-async function apiRequest(path, options = {}) {
-  const endpoint = new URL(backendBaseUrl, window.location.href);
-  if (endpoint.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(endpoint.hostname)) {
-    throw new Error("Uzak API erişimi HTTPS gerektirir. Yönetici sunucu adresini düzeltmelidir.");
-  }
-  const method = options.method ?? "GET";
-  const authRequired = options.authRequired ?? true;
-  const body = options.body;
-  const generation = state.sessionGeneration;
+function createLocalUser() {
+  return run(async () => {
+    const displayName = ui.localName.value.trim();
+    try {
+      await request("/users", { method: "POST", body: {
+        username: ui.localUsername.value.trim(), displayName, password: ui.localPassword.value, isAdmin: ui.localAdmin.checked } });
+    } finally {
+      ui.localPassword.value = "";
+    }
+    ui.userDialog.close();
+    await users.load();
+    ui.notice.textContent = `${displayName} için yerel hesap oluşturuldu.`;
+  }, ui.userError);
+}
 
-  if (authRequired && !state.token) {
-    throw new Error("Yönetim oturumu bulunamadı. Lütfen yeniden giriş yapın.");
-  }
+async function loadAdminGroups() {
+  ui.adminGroups.hidden = !directory.enabled;
+  const groups = await request("/admin/access-groups");
+  ui.adminGroupList.replaceChildren(...groups.map(group => {
+    const { name, detail } = directoryGroup(group);
+    return element("li", { title: detail }, element("strong", {}, name), button("Kaldır", `${name} grubunu kaldır`, () => removeAdminGroup(group.id, name), "danger"));
+  }));
+}
 
-  const headers = { "Content-Type": "application/json" };
-  if (authRequired && state.token) {
-    headers.Authorization = `Bearer ${state.token}`;
-  }
+async function removeAdminGroup(id, name) {
+  if (!await confirmAction(`${name} grubunun yönetici yetkisi kaldırılsın mı?`, "Kaldır")) return;
+  await run(async () => {
+    await request(`/admin/access-groups/${id}`, { method: "DELETE" });
+    await loadAdminGroups();
+  });
+}
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 30000);
-  let response;
-  let payload = null;
+// ---------------------------------------------------------------------------------------------- Settings
+
+async function loadDirectory() {
+  showDirectory(await request("/ad/config"));
+}
+
+function showDirectory(settings) {
+  directory = settings;
+  ui.directoryStatus.textContent = !settings.enabled ? "Kapalı: yalnız yerel hesaplar girebilir."
+    : settings.isDetected ? `${settings.domainName} kullanılıyor. Sunucunun domaini kendiliğinden bulundu.`
+    : `${settings.domainName} kullanılıyor.`;
+  ui.directoryEnabled.checked = settings.enabled;
+  ui.directoryDomain.value = settings.domainName ?? "";
+  ui.directoryContainer.value = settings.ldapContainer ?? "";
+  ui.directoryServerAccount.checked = settings.useMachineCredentials;
+  ui.directoryBindUser.value = settings.bindUsername ?? "";
+  ui.directoryBindPassword.value = "";
+  ui.directoryBindPassword.placeholder = settings.hasBindPassword ? "Kayıtlı, değiştirmek için yazın" : "";
+  if (settings.ldapContainer || (settings.enabled && !settings.useMachineCredentials)) ui.directoryAdvanced.open = true;
+  showBindFields();
+}
+
+function showBindFields() {
+  ui.directoryBind.hidden = ui.directoryServerAccount.checked;
+}
+
+const readDirectoryForm = () => ({
+  enabled: ui.directoryEnabled.checked,
+  domainName: ui.directoryDomain.value.trim(),
+  ldapContainer: ui.directoryContainer.value.trim(),
+  useMachineCredentials: ui.directoryServerAccount.checked,
+  bindUsername: ui.directoryBindUser.value.trim(),
+  bindPassword: ui.directoryBindPassword.value || null
+});
+
+function saveDirectory() {
+  return run(async () => {
+    showDirectory(await request("/ad/config", { method: "PUT", body: readDirectoryForm() }));
+    ui.notice.textContent = "Active Directory ayarları kaydedildi.";
+  });
+}
+
+async function testDirectory() {
+  ui.testDirectoryButton.disabled = true;
+  await run(async () => {
+    const { message } = await request("/ad/test", { method: "POST", body: readDirectoryForm() });
+    ui.notice.textContent = message;
+  });
+  ui.testDirectoryButton.disabled = false;
+}
+
+function changePassword() {
+  return run(async () => {
+    const { message } = await request("/account/password", { method: "POST",
+      body: { currentPassword: ui.currentPassword.value, newPassword: ui.newPassword.value } });
+    signOut(message, false);
+  });
+}
+
+function showClientSetup() {
+  ui.clientDownload.href = `${backendBaseUrl}/download/client-setup`;
+  // On the server itself the console uses a local address, which would send other computers to themselves.
+  const address = isLocalBackend ? "https://berdp.firma.local/api" : backendBaseUrl;
+  ui.clientCommand.textContent = `BeRDP.Client.Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /BACKENDURL="${address}"`;
+}
+
+// ---------------------------------------------------------------------------------------------- Theme
+
+function showTheme() {
+  ui.themeButton.title = ui.themeButton.ariaLabel =
+    document.documentElement.dataset.theme === "dark" ? "Aydınlık temaya geç" : "Karanlık temaya geç";
+}
+
+function toggleTheme() {
+  const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = theme;
+  showTheme();
   try {
-    response = await fetch(`${backendBaseUrl}${path}`, {
-      method,
-      headers,
-      signal: controller.signal,
-      credentials: options.credentials ?? "omit",
-      redirect: "error",
-      body: body === undefined ? undefined : JSON.stringify(body)
-    });
-    if (response.status !== 204) {
-      const contentType = response.headers.get("content-type") ?? "";
-      payload = contentType.includes("json") ? await response.json() : await response.text();
-    }
-  } catch (error) {
-    if (controller.signal.aborted) {
-      throw new Error("Sunucu isteği 30 saniyede tamamlanamadı. Sunucu ve firewall erişimini kontrol edin.");
-    }
-    throw error;
-  } finally {
-    clearTimeout(timeout);
-  }
-
-  if (generation !== state.sessionGeneration) {
-    throw new SessionChangedError();
-  }
-
-  if (response.status === 204) {
-    return null;
-  }
-
-  if (!response.ok) {
-    if (authRequired && (response.status === 401 ||
-        (response.status === 403 && payload?.code === "admin_required"))) {
-      onLogout();
-      ui.loginError.textContent = payload?.message ??
-        "Yönetim oturumunun süresi dolmuş. Lütfen yeniden giriş yapın.";
-    }
-
-    if (payload?.message || payload?.detail || payload?.title) {
-      throw new Error(payload.message ?? payload.detail ?? payload.title);
-    }
-
-    if (typeof payload === "string" && payload.length > 0) {
-      throw new Error(payload);
-    }
-
-    throw new Error(`İstek başarısız: HTTP ${response.status}`);
-  }
-
-  return payload;
+    localStorage.setItem("berdp-admin-theme", theme);
+  } catch { /* Storage can be blocked by policy; the theme still applies to this page. */ }
 }
 
-async function runSafely(action) {
-  ui.globalError.textContent = "";
-  try {
+// ---------------------------------------------------------------------------------------------- Start
+
+/** Pressing a button again while its action is still running does nothing. */
+function onSubmit(form, action) {
+  const submit = form.querySelector("[type=submit]");
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
     await action();
-  } catch (error) {
-    if (!(error instanceof SessionChangedError)) {
-      const target = state.token ? ui.globalError : ui.loginError;
-      target.textContent = getErrorMessage(error);
-    }
-  }
+    submit.disabled = false;
+  });
 }
 
-class SessionChangedError extends Error {
-  constructor() {
-    super("Oturum değişti; önceki isteğin cevabı kullanılmadı.");
-  }
-}
+ui.loginForm.addEventListener("submit", event => {
+  event.preventDefault();
+  signIn(false);
+});
+ui.windowsLoginButton.addEventListener("click", () => signIn(true));
+ui.logoutButton.addEventListener("click", () => signOut());
+ui.themeButton.addEventListener("click", toggleTheme);
+for (const link of ui.navigation.children) link.addEventListener("click", () => openPage(link.dataset.page));
+for (const close of document.querySelectorAll("[data-close]")) close.addEventListener("click", () => close.closest("dialog").close());
+ui.confirmButton.addEventListener("click", () => ui.confirmDialog.close("yes"));
 
-function getErrorMessage(error) {
-  if (error instanceof Error) {
-    return error.message;
-  }
+ui.addMachineButton.addEventListener("click", () => openMachineForm());
+ui.machineAddress.addEventListener("input", showAddressHint);
+ui.deleteMachineButton.addEventListener("click", deleteMachine);
+// The browser can point at a wrong value only while the part of the form that holds it is open.
+ui.machineForm.addEventListener("invalid", event => event.target.closest("details")?.setAttribute("open", ""), true);
+onSubmit(ui.machineForm, saveMachine);
 
-  return "Beklenmeyen bir hata oluştu.";
-}
+ui.addUserButton.addEventListener("click", () => openUserDialog(false));
+ui.addGroupButton.addEventListener("click", () => openUserDialog(true));
+onSubmit(ui.localUserForm, createLocalUser);
+
+ui.directoryServerAccount.addEventListener("change", showBindFields);
+ui.testDirectoryButton.addEventListener("click", testDirectory);
+onSubmit(ui.directoryForm, saveDirectory);
+onSubmit(ui.passwordForm, changePassword);
+
+showTheme();
+showClientSetup();
+loadLoginOptions();
