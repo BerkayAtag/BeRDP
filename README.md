@@ -11,22 +11,22 @@
   <a href="CHANGELOG.md">Değişiklikler</a>
 </p>
 
-<p align="center">1.8.0 · Windows x64 · .NET 10 (pakete dahil) · MIT · Berkay Atağ</p>
+<p align="center">1.9.0 · Windows x64 · .NET 10 (pakete dahil) · MIT · Berkay Atağ</p>
 
-BeRDP, kurum içindeki RDP makinelerini, kullanıcıları ve Active Directory grup atamalarını tek yerden yönetir. Windows istemcisi yerleşik `mstsc.exe` ile bağlanır; web konsolu envanter ve erişim yönetimini sunar. Hedef VM'lere BeRDP ajanı yüklemek gerekmez.
+BeRDP, kurum içindeki RDP makinelerini, kullanıcıları ve Active Directory grup atamalarını tek yerden yönetir. Kullanıcı masaüstü uygulamasına Windows hesabıyla girer ve kendisine atanmış makinelere tek tıkla, yerleşik `mstsc.exe` ile bağlanır. Yöneticiler makineleri ve yetkileri üç sayfalık web konsolundan yönetir. Hedef VM'lere BeRDP ajanı yüklemek gerekmez.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/ui/machines-dark.png">
-  <img src="docs/ui/machines.png" alt="BeRDP yönetim konsolu: makine tanımlama, AD grubu ve kişi bazlı erişim, makine listesi">
+  <img src="docs/ui/machines.png" alt="BeRDP yönetim konsolu: makineler, bağlanabilen kişi ve AD grupları, erişilebilirlik durumu">
 </picture>
 
 ## Neler yapar?
 
+- **Windows hesabıyla giriş (SSO):** Domain'e bağlı bilgisayarda uygulama açılır açılmaz Kerberos ile giriş yapar. Sunucu domain'i kendiliğinden bulur; bir AD grubuyla makine atanmış kullanıcılar ilk girişte kaydedilir, tek tek eklenmez.
+- **RDP'ye otomatik giriş:** Grup İlkesi izin veriyorsa Windows oturumu kullanılır. Vermiyorsa parola bir kez sorulur, sunucuda doğrulanır, Windows Kimlik Bilgileri Yöneticisi'nde saklanır ve sonraki bağlantılarda BeRDP tarafından girilir. Makine başına Remote Credential Guard veya "her seferinde sor" seçilebilir.
 - **Kimliğe bağlı erişim:** Makineleri kişilere veya AD gruplarına atayın; atama her bağlantıdan hemen önce sunucuda yeniden doğrulanır.
-- **Windows ile doğal bağlantı:** WPF istemcisi Windows kimlik ekranı veya isteğe bağlı Remote Credential Guard ile `mstsc` açar. Parola saklamaz; makine arama, çoklu ekran, çözünürlük ve yerel kaynak seçimi sunar.
-- **Active Directory ve SSO:** AD kullanıcı/grup arama, grup bazlı yönetici yetkisi, isteğe bağlı Windows Negotiate (Kerberos) girişi.
-- **Rol tabanlı konsol:** Tam yetkili yönetici, salt okunur konsol ve yalnız masaüstü kullanıcısı; yetki değişikliği bir sonraki istekte geçerlidir.
-- **Güvenli varsayılanlar:** Varsayılan parola veya demo hesap yok; servisler yalnız loopback dinler, uzak erişim HTTPS ister, anahtarlar DPAPI ile korunur.
+- **Sade konsol:** Makineler, Kullanıcılar ve Ayarlar. Kişi başına tek yetki vardır: kullanıcı, görüntüleyici veya yönetici. Yetki değişikliği bir sonraki istekte geçerlidir.
+- **Güvenli varsayılanlar:** Varsayılan parola veya demo hesap yok; servisler yalnız loopback dinler, uzak erişim HTTPS ister, anahtarlar DPAPI ile korunur, girişler ve yetki değişiklikleri Windows olay günlüğüne yazılır.
 - **Tarayıcıdan RDP (opsiyonel):** Apache Guacamole ile kısa ömürlü, imzalı bağlantı biletleri.
 
 BeRDP bir hypervisor, VM provisioning sistemi veya RDP ağ geçidi değildir. Doğrudan RDP erişimini Windows oturum açma hakları, NLA, GPO ve güvenlik duvarı yönetir; BeRDP atamasının silinmesi açık bir Windows oturumunu sonlandırmaz.
@@ -35,10 +35,12 @@ BeRDP bir hypervisor, VM provisioning sistemi veya RDP ağ geçidi değildir. Do
 
 | Aydınlık | Karanlık |
 |---|---|
-| ![Genel bakış](docs/ui/overview.png) | ![Genel bakış, koyu tema](docs/ui/overview-dark.png) |
-| ![Yetkilendirme](docs/ui/authorization.png) | ![Yetkilendirme, koyu tema](docs/ui/authorization-dark.png) |
-| ![Domain kullanıcıları](docs/ui/users.png) | ![Domain kullanıcıları, koyu tema](docs/ui/users-dark.png) |
-| ![Giriş](docs/ui/login.png) | ![Giriş, koyu tema](docs/ui/login-dark.png) |
+| ![Masaüstü uygulaması](docs/ui/client-machines.png) | ![Masaüstü uygulaması, koyu tema](docs/ui/client-machines-dark.png) |
+| ![İlk bağlantıda parola](docs/ui/client-password.png) | ![İlk bağlantıda parola, koyu tema](docs/ui/client-password-dark.png) |
+| ![Konsolda makine düzenleme](docs/ui/machine-form.png) | ![Konsolda makine düzenleme, koyu tema](docs/ui/machine-form-dark.png) |
+| ![Konsolda kullanıcılar](docs/ui/users.png) | ![Konsolda kullanıcılar, koyu tema](docs/ui/users-dark.png) |
+| ![Konsolda ayarlar](docs/ui/settings.png) | ![Konsolda ayarlar, koyu tema](docs/ui/settings-dark.png) |
+| ![Konsola giriş](docs/ui/login.png) | ![Konsola giriş, koyu tema](docs/ui/login-dark.png) |
 
 Ekranlardaki kişiler, makineler ve gruplar sentetik demo verisidir; kurulum paketlerinde bulunmaz.
 
@@ -47,12 +49,14 @@ Ekranlardaki kişiler, makineler ve gruplar sentetik demo verisidir; kurulum pak
 [Son sürüm](https://github.com/BerkayAtag/BeRDP/releases/latest) sayfasından `BeRDP.Server.Setup.exe`, `BeRDP.Client.Setup.exe` ve `SHA256SUMS.txt` dosyalarını indirin. Her iki paket de tıkla-kur şeklindedir ve .NET kurulumu gerektirmez. Programlar ve Özellikler (`appwiz.cpl`) listesinde yayıncı **Berkay Atağ**, simge kırmızı BeRDP logosudur.
 
 1. **Sunucu:** `BeRDP.Server.Setup.exe` dosyasını çift tıklayın. Sihirbaz ilk yönetici kullanıcı adı ve parolasını sorar (en az 14 karakter); *Kur* dedikten sonra servisler kurulur ve yönetim konsolu `http://localhost:5173` adresinde açılır.
-2. **Erişim:** Konsolda makineleri ekleyin; kişileri veya AD gruplarını atayın. Kurumsal kullanım için servisleri kurum sertifikanızla bir TLS reverse proxy arkasında yayınlayın ([kurulum rehberi](docs/INSTALLATION_GUIDE.md)).
+2. **Erişim:** Konsolda makinenin adresini yazın, bağlanacak kişileri veya AD gruplarını seçin. Kurumsal kullanım için servisleri kurum sertifikanızla bir TLS reverse proxy arkasında yayınlayın ([kurulum rehberi](docs/INSTALLATION_GUIDE.md)).
 3. **İstemci:** `BeRDP.Client.Setup.exe` sunucu adresini sorar. Toplu dağıtım için:
 
 ```powershell
-.\BeRDP.Client.Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /BACKENDURL="https://berdp.example.test/api" /SSO=0
+.\BeRDP.Client.Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /BACKENDURL="https://berdp.example.test/api"
 ```
+
+Windows hesabıyla giriş kendiliğinden açılır; istenmiyorsa `/SSO=0` ekleyin. RDP'de parolanın hiç sorulmaması için gereken Grup İlkesi (GPO) ayarları [kurulum rehberindedir](docs/INSTALLATION_GUIDE.md#sorusuz-rdp-girişi-ve-gpo).
 
 Paketler Authenticode ile imzalı değildir; SmartScreen uyarısında "Ek bilgi → Yine de çalıştır" seçilir. Doğrulanmış yayıncı için Berkay Atağ kimliğiyle eşleşen güvenilir bir kod imzalama sertifikası gerekir. Gerçek AD/Kerberos, kurum TLS proxy'si, hedef VM ve eski sürümden yükseltme kabul testleri kurumun pilot ortamında tamamlanmalıdır.
 
@@ -61,7 +65,7 @@ Paketler Authenticode ile imzalı değildir; SmartScreen uyarısında "Ek bilgi 
 ```mermaid
 flowchart LR
   A[Web konsolu] -->|HTTPS| P[TLS reverse proxy]
-  C[Windows istemcisi] -->|HTTPS| P
+  C[Windows istemcisi] -->|HTTPS, Kerberos SSO| P
   P -->|Loopback| B[ASP.NET Core API]
   B --> D[(SQLite + korunan anahtarlar)]
   B --> AD[Active Directory]
@@ -74,7 +78,7 @@ flowchart LR
 |---|---|---|
 | API | `src/BeRdp.Backend` | JWT, AD, yetki, SQLite, SignalR |
 | Portal | `src/BeRdp.AdminConsole` | Statik JS/CSS yönetim arayüzü |
-| İstemci | `src/BeRdp.Client` | WPF ve Windows RDP başlatıcısı |
+| İstemci | `src/BeRdp.Client` | WPF, Windows hesabıyla giriş, RDP giriş modülü |
 | Servis kurulumu | `src/BeRdp.ServiceSetup` | Servisler, özel dizin ACL'leri, yapılandırma |
 | Paketleme | `installer`, `branding` | Inno Setup, logo ve temiz derleme |
 
