@@ -264,12 +264,11 @@ public class AssignmentsController(AppDbContext dbContext, IHubContext<Assignmen
         var normalizedSearch = search?.Trim();
         if (!string.IsNullOrWhiteSpace(normalizedSearch))
         {
-            var pattern = $"%{normalizedSearch}%";
             query = query.Where(x =>
-                EF.Functions.Like(x.User.Username, pattern) ||
-                EF.Functions.Like(x.User.DisplayName, pattern) ||
-                EF.Functions.Like(x.Machine.Name, pattern) ||
-                EF.Functions.Like(x.Machine.IpAddress, pattern));
+                AppDbContext.Matches(x.User.Username, normalizedSearch) ||
+                AppDbContext.Matches(x.User.DisplayName, normalizedSearch) ||
+                AppDbContext.Matches(x.Machine.Name, normalizedSearch) ||
+                AppDbContext.Matches(x.Machine.IpAddress, normalizedSearch));
         }
 
         return query;

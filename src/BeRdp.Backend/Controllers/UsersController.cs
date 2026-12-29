@@ -281,12 +281,11 @@ public partial class UsersController(AppDbContext dbContext) : ControllerBase
         var normalizedSearch = search?.Trim();
         if (!string.IsNullOrWhiteSpace(normalizedSearch))
         {
-            var searchPattern = $"%{normalizedSearch}%";
             query = query.Where(x =>
-                EF.Functions.Like(x.Username, searchPattern) ||
-                EF.Functions.Like(x.DisplayName, searchPattern) ||
-                (x.UserPrincipalName != null && EF.Functions.Like(x.UserPrincipalName, searchPattern)) ||
-                (x.DomainName != null && EF.Functions.Like(x.DomainName, searchPattern)));
+                AppDbContext.Matches(x.Username, normalizedSearch) ||
+                AppDbContext.Matches(x.DisplayName, normalizedSearch) ||
+                AppDbContext.Matches(x.UserPrincipalName, normalizedSearch) ||
+                AppDbContext.Matches(x.DomainName, normalizedSearch));
         }
 
         var normalizedSource = source?.Trim().ToLowerInvariant();

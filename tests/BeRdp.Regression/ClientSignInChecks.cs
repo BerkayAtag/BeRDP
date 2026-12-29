@@ -213,6 +213,9 @@ static class ClientSignInChecks
     {
         var card = new MachineCardViewModel(new MachineDto { Name = "Muhasebe", IpAddress = "192.0.2.7", RdpHostName = "vm07.corp.example", RdpPort = 3389 });
         check(new[] { "", "muha", "192.0.2", "VM07" }.All(card.Matches) && !card.Matches("vm08"), "Machines are found by name, computer name and address");
+        card = new MachineCardViewModel(new MachineDto { Name = "İdari İşler ŞUBESİ", IpAddress = "192.0.2.8", RdpPort = 3389 });
+        check(new[] { "idari iş", "ISLER", "şubesi", "SUBESI" }.All(card.Matches) && !card.Matches("mali"),
+            "A Turkish machine name is found in small letters, with or without the Turkish characters");
 
         var changes = new List<string?>();
         card.PropertyChanged += (_, e) => changes.Add(e.PropertyName);

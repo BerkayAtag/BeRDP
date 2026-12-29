@@ -57,6 +57,17 @@ static class DirectorySignInChecks
               world.Database.Users.Single(x => x.Username.EndsWith("yonetici")) is { IsAdmin: false, CanAccessAdminConsole: false },
             "Administrator rights come from the group and are not copied to the account");
 
+        // SQLite changes only A to Z to small letters, so both sides have to arrive in the same form.
+        const string turkishGroup = "İnsan Kaynakları ÜRETİM";
+        world.Database.MachineAdGroupEntitlements.Add(new MachineAdGroupEntitlement
+        {
+            MachineId = machine.Id, GroupName = turkishGroup.ToLowerInvariant(), DomainName = "corp.example"
+        });
+        world.Database.SaveChanges();
+        world.Directory.Add("isil", "S-1-5-21-1-1-1-1005", "isil@corp.example",
+            [.. ActiveDirectoryGroupNames.For(turkishGroup, "CN=IK,OU=Gruplar,DC=corp,DC=example", "corp.example")]);
+        check(await world.Login("isil", "AdPass123!") is OkObjectResult, "A group with a Turkish name opens its machines to its members");
+
         string[] groups = [.. Enumerable.Range(1, 300).SelectMany(i => new[] { $@"corp.example\proje-klasoru-{i}", $"proje-klasoru-{i}" }), @"corp.example\vdi"];
         world.Directory.Add("deniz", "S-1-5-21-1-1-1-1004", "deniz@corp.example", groups);
         check(await world.Login("deniz", "AdPass123!") is OkObjectResult { Value: LoginResponse { Token.Length: < 2000 } },

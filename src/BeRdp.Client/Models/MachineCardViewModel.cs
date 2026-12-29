@@ -50,9 +50,7 @@ public class MachineCardViewModel : INotifyPropertyChanged
     }
 
     public bool Matches(string filter) =>
-        Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-        IpAddress.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
-        RdpHostName?.Contains(filter, StringComparison.OrdinalIgnoreCase) == true;
+        TextSearch.Contains(Name, filter) || TextSearch.Contains(IpAddress, filter) || TextSearch.Contains(RdpHostName, filter);
 
     public void RefreshTheme()
     {

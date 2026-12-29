@@ -55,11 +55,10 @@ public class MachinesController(
 
         if (!string.IsNullOrWhiteSpace(normalizedSearch))
         {
-            var pattern = $"%{normalizedSearch}%";
             query = query.Where(x =>
-                EF.Functions.Like(x.Name, pattern) ||
-                (x.RdpHostName != null && EF.Functions.Like(x.RdpHostName, pattern)) ||
-                EF.Functions.Like(x.IpAddress, pattern));
+                AppDbContext.Matches(x.Name, normalizedSearch) ||
+                AppDbContext.Matches(x.RdpHostName, normalizedSearch) ||
+                AppDbContext.Matches(x.IpAddress, normalizedSearch));
         }
 
         // Anyone granted console access (Admin or Standard read-only) sees the full
@@ -194,11 +193,10 @@ public class MachinesController(
         var query = dbContext.Machines.AsNoTracking();
         if (!string.IsNullOrWhiteSpace(normalizedSearch))
         {
-            var pattern = $"%{normalizedSearch}%";
             query = query.Where(x =>
-                EF.Functions.Like(x.Name, pattern) ||
-                (x.RdpHostName != null && EF.Functions.Like(x.RdpHostName, pattern)) ||
-                EF.Functions.Like(x.IpAddress, pattern));
+                AppDbContext.Matches(x.Name, normalizedSearch) ||
+                AppDbContext.Matches(x.RdpHostName, normalizedSearch) ||
+                AppDbContext.Matches(x.IpAddress, normalizedSearch));
         }
 
         var totalCount = await query.CountAsync(cancellationToken);

@@ -1,17 +1,27 @@
 using BeRdp.Backend.Models;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace BeRdp.Backend.Data;
 
-public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(options)
+public class AppDbContext : DbContext
 {
+    private const string MatchesFunction = "berdp_matches";
+
+    public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) =>
+        ((SqliteConnection)Database.GetDbConnection()).CreateFunction<string?, string?, bool>(MatchesFunction, Matches, isDeterministic: true);
+
     public DbSet<User> Users => Set<User>();
     public DbSet<Machine> Machines => Set<Machine>();
     public DbSet<UserMachine> UserMachines => Set<UserMachine>();
     public DbSet<MachineAdGroupEntitlement> MachineAdGroupEntitlements => Set<MachineAdGroupEntitlement>();
     public DbSet<AdminAccessGroup> AdminAccessGroups => Set<AdminAccessGroup>();
     public DbSet<SystemSetting> SystemSettings => Set<SystemSetting>();
+
+    /// <summary>For queries: SQLite's own LIKE ignores case only for the letters A to Z.</summary>
+    [DbFunction(MatchesFunction, IsBuiltIn = true)]
+    public static bool Matches(string? text, string? search) => TextSearch.Contains(text, search);
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder) =>
         configurationBuilder.Properties<DateTime>().HaveConversion<UtcConverter>();

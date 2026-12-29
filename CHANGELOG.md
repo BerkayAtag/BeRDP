@@ -15,6 +15,7 @@ Yönetim konsolu
 - Dokuz sayfa yerine üç sayfa: Makineler, Kullanıcılar ve Ayarlar.
 - Makine eklemek için tek bir adres alanı var, IP adresini veya bilgisayar adını sunucu tamamlar. Kişiler ve AD grupları aynı aramadan seçilir.
 - Kişi başına tek yetki: kullanıcı, görüntüleyici veya yönetici.
+- Arama büyük ve küçük harfi, Türkçe karakterleri ayırt etmez: "ömer" veya "omer" yazınca "Ömer" bulunur. Masaüstü uygulamasında da böyledir.
 - Belgelenen reverse proxy düzeninde konsol adresi ve CORS ayarı gerekmez.
 - Son giriş zamanları yerel saatle doğru gösterilir. "Tarayıcıda aç" yalnız çalışacağı yerde görünür.
 - Başka sunucuya taşınan bir kurulumda okunamayan AD bağlantı parolası Ayarlar'da yeniden yazılabilir. 1.8.0'da bu ayarlar açılmıyordu.

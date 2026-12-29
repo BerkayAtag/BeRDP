@@ -94,6 +94,10 @@ async function ready(url) {
     check((await api('/machines', token)).body.length === 0, 'Fresh installation contains no demo machines');
     const user = await api('/users', token, 'POST', { username: 'qa-member', displayName: 'Example Operator', password });
     check(user.status === 200 || user.status === 201, 'Administrator creates a local user');
+    await api('/users', token, 'POST', { username: 'qa-second', displayName: 'Ömer Çağrı IŞIK', password });
+    const finds = async text => (await api('/admin/users?search=' + encodeURIComponent(text), token)).body.items.map(x => x.username).join() === 'qa-second';
+    check(await finds('ömer çağrı') && await finds('ışık') && await finds('omer cagri isik'),
+      'A person is found by a Turkish name in small letters, with or without the Turkish characters');
     const memberLogin = await api('/login', null, 'POST', { username: 'qa-member', password });
     const member = memberLogin.body.token;
     check((await api('/admin/users', member)).status === 403, 'Member cannot enumerate administrator data');
