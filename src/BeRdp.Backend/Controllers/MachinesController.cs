@@ -20,7 +20,8 @@ public class MachinesController(
     AppDbContext dbContext,
     IHubContext<AssignmentsHub> hubContext,
     IRdpAvailabilityService rdpAvailabilityService,
-    IActiveDirectoryConfigurationService activeDirectoryConfigurationService) : ControllerBase
+    IActiveDirectoryConfigurationService activeDirectoryConfigurationService,
+    BrowserRdpGateway gateway) : ControllerBase
 {
     [HttpGet("machines/{id:guid}")]
     public async Task<ActionResult<MachineResponse>> GetAssignedMachine(Guid id, CancellationToken cancellationToken)
@@ -99,7 +100,25 @@ public class MachinesController(
                 AssignedAdGroups = []
             }));
 
+        await MarkBrowserMachinesAsync(response, cancellationToken);
         return Ok(response);
+    }
+
+    /// <summary>Marks the machines that <see cref="CreateBrowserSession"/> would open for the caller.</summary>
+    private async Task MarkBrowserMachinesAsync(IReadOnlyList<MachineResponse> machines, CancellationToken cancellationToken)
+    {
+        if (!gateway.Enabled || !Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId) ||
+            !await dbContext.Users.AnyAsync(x => x.Id == userId && x.IsActiveDirectoryUser, cancellationToken))
+        {
+            return;
+        }
+        var ids = machines.Select(x => x.Id).ToList();
+        var allowed = await MachineAccess.AssignedTo(dbContext.Machines.Where(x => ids.Contains(x.Id)), User, userId)
+            .Select(x => x.Id).ToHashSetAsync(cancellationToken);
+        foreach (var machine in machines)
+        {
+            machine.CanOpenInBrowser = allowed.Contains(machine.Id);
+        }
     }
 
     private async Task<MachineResponse> ToInventoryResponseAsync(Machine machine, CancellationToken cancellationToken) =>
@@ -135,8 +154,7 @@ public class MachinesController(
 
     [HttpPost("machines/{id:guid}/browser-session")]
     [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("login")]
-    public async Task<IActionResult> CreateBrowserSession(
-        Guid id, [FromServices] BrowserRdpGateway gateway, CancellationToken cancellationToken)
+    public async Task<IActionResult> CreateBrowserSession(Guid id, CancellationToken cancellationToken)
     {
         Response.Headers.CacheControl = "no-store";
         if (!Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var userId)) return Forbid();
@@ -195,6 +213,7 @@ public class MachinesController(
             .ToListAsync(cancellationToken);
 
         var items = await Task.WhenAll(machineRows.Select(machine => ToInventoryResponseAsync(machine, cancellationToken)));
+        await MarkBrowserMachinesAsync(items, cancellationToken);
 
         return Ok(new PagedResult<MachineResponse>
         {

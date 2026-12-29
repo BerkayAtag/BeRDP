@@ -362,8 +362,15 @@ using var services = new ServiceCollection().AddLogging().AddSignalR().Services.
 var hubContext = services.GetRequiredService<IHubContext<AssignmentsHub>>();
 var authService = new UserAuthorizationService(context);
 var availabilityProbe = new RegressionAvailability();
+var gatewaySettings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+{
+    ["BrowserRdp:Enabled"] = "true",
+    ["BrowserRdp:BaseUrl"] = "https://gateway.example.test/guacamole",
+    ["BrowserRdp:JsonSecretKey"] = "00112233445566778899aabbccddeeff"
+}).Build();
+var gateway = new BrowserRdpGateway(gatewaySettings);
 var machinesController = new MachinesController(context, hubContext, availabilityProbe,
-    new ActiveDirectoryConfigurationService(context, new ConfigurationBuilder().Build(), new EphemeralDataProtectionProvider()))
+    new ActiveDirectoryConfigurationService(context, new ConfigurationBuilder().Build(), new EphemeralDataProtectionProvider()), gateway)
 {
     ControllerContext = new ControllerContext
     {
@@ -439,25 +446,18 @@ Check(!context.UserMachines.Any(x => x.MachineId == machineId) &&
 var revokedResult = await machinesController.GetMachines(null, 0, 500, false, CancellationToken.None);
 Check(((IReadOnlyList<MachineResponse>)((OkObjectResult)revokedResult.Result!).Value!).Count == 0,
     "Removed machine group entitlement disappears even for a token with the old group claim");
-var gatewaySettings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-{
-    ["BrowserRdp:Enabled"] = "true",
-    ["BrowserRdp:BaseUrl"] = "https://gateway.example.test/guacamole",
-    ["BrowserRdp:JsonSecretKey"] = "00112233445566778899aabbccddeeff"
-}).Build();
-var gateway = new BrowserRdpGateway(gatewaySettings);
-Check(await machinesController.CreateBrowserSession(machineId, gateway, CancellationToken.None) is ForbidResult,
+Check(await machinesController.CreateBrowserSession(machineId, CancellationToken.None) is ForbidResult,
     "Local account cannot request a browser RDP ticket");
 user.IsActiveDirectoryUser = true;
 context.SaveChanges();
-Check(await machinesController.CreateBrowserSession(machineId, gateway, CancellationToken.None) is NotFoundObjectResult,
+Check(await machinesController.CreateBrowserSession(machineId, CancellationToken.None) is NotFoundObjectResult,
     "Removed entitlement prevents browser RDP launch even if the machine ID is known");
 context.UserMachines.Add(new BeRdp.Backend.Models.UserMachine { UserId = user.Id, MachineId = machineId });
 context.SaveChanges();
-Check(await machinesController.CreateBrowserSession(machineId, gateway, CancellationToken.None) is OkObjectResult,
+Check(await machinesController.CreateBrowserSession(machineId, CancellationToken.None) is OkObjectResult,
     "Assigned domain account can request a browser RDP ticket");
 gatewaySettings["BrowserRdp:Enabled"] = "false";
-Check(await machinesController.CreateBrowserSession(machineId, gateway, CancellationToken.None)
+Check(await machinesController.CreateBrowserSession(machineId, CancellationToken.None)
     is ObjectResult { StatusCode: 503 }, "Missing gateway is an explicit service-unavailable error");
 gatewaySettings["BrowserRdp:Enabled"] = "true";
 var now = DateTimeOffset.UtcNow;

@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -20,6 +21,7 @@ static class ConsoleApiChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         await MachineAddressAsync(check);
+        await BrowserConnectionsAsync(check);
         await DomainUsersAsync(check);
         await AuditAsync(check);
     }
@@ -29,11 +31,7 @@ static class ConsoleApiChecks
         using var world = new SecurityChecks.World();
         var network = new FakeNetwork { ["pc01.corp.example"] = "192.0.2.1", ["pc02.corp.example"] = "192.0.2.2" };
         using var services = new ServiceCollection().AddLogging().AddSignalR().Services.BuildServiceProvider();
-        var controller = new MachinesController(world.Database, services.GetRequiredService<IHubContext<AssignmentsHub>>(),
-            network, world.DirectoryConfiguration)
-        {
-            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
-        };
+        var controller = NewMachinesController(world, services, network, new ConfigurationBuilder().Build());
         async Task<object?> AddAsync(string address, string name = "") => Value(await controller.CreateMachine(
             new CreateMachineRequest { Name = name, Address = address }, CancellationToken.None));
 
@@ -59,6 +57,42 @@ static class ConsoleApiChecks
             "An address that DHCP gave to another computer does not block adding it");
     }
 
+    private static async Task BrowserConnectionsAsync(Action<bool, string> check)
+    {
+        using var world = new SecurityChecks.World();
+        using var services = new ServiceCollection().AddLogging().AddSignalR().Services.BuildServiceProvider();
+        var viewer = new User { Username = @"corp.example\ayse", DisplayName = "Ayşe", IsActiveDirectoryUser = true, CanAccessAdminConsole = true };
+        var own = new Machine { Name = "Own", IpAddress = "192.0.2.1" };
+        world.Database.AddRange(viewer, own, new Machine { Name = "Other", IpAddress = "192.0.2.2" },
+            new UserMachine { User = viewer, Machine = own });
+        world.Database.SaveChanges();
+        var settings = new ConfigurationBuilder().AddInMemoryCollection([new("BrowserRdp:Enabled", "true")]).Build();
+        var controller = NewMachinesController(world, services, new FakeNetwork(), settings);
+        controller.HttpContext.User = new ClaimsPrincipal(new ClaimsIdentity([
+            new Claim(ClaimTypes.NameIdentifier, viewer.Id.ToString()), new Claim("CanAccessAdminConsole", "true")], "regression"));
+        static string Offered(IEnumerable<MachineResponse> machines) => string.Join(",", machines.Where(x => x.CanOpenInBrowser).Select(x => x.Name));
+        async Task<string> OfferedAsync() => Offered((IReadOnlyList<MachineResponse>)Value(
+            await controller.GetMachines(null, null, null, false, CancellationToken.None))!);
+
+        check(await OfferedAsync() == "Own", "The console offers a browser connection only for machines that the person may open");
+        check(Offered(((PagedResult<MachineResponse>)Value(await controller.GetMachinesPaged(null))!).Items) == "Own",
+            "Administrators see the same offer in their machine list");
+        settings["BrowserRdp:Enabled"] = "false";
+        check(await OfferedAsync() == "", "Without a gateway nobody is offered a browser connection");
+        settings["BrowserRdp:Enabled"] = "true";
+        viewer.IsActiveDirectoryUser = false;
+        world.Database.SaveChanges();
+        check(await OfferedAsync() == "", "Local BeRDP accounts are not offered a browser connection");
+    }
+
+    private static MachinesController NewMachinesController(
+        SecurityChecks.World world, IServiceProvider services, FakeNetwork network, IConfiguration settings) =>
+        new(world.Database, services.GetRequiredService<IHubContext<AssignmentsHub>>(), network, world.DirectoryConfiguration,
+            new BrowserRdpGateway(settings))
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+
     private static async Task DomainUsersAsync(Action<bool, string> check)
     {
         using var world = new SecurityChecks.World();
@@ -80,6 +114,13 @@ static class ConsoleApiChecks
             "A recycled user name never takes over the previous person's account");
         check(await AddAsync("mehmet", "not-a-sid") is not UserResponse, "A malformed security ID is refused");
         check(await AddAsync("mehmet", null) is UserResponse, "Older API callers may still add a user by name");
+
+        world.Database.Users.First().LastLoginAtUtc = new DateTime(2026, 12, 29, 15, 0, 0, DateTimeKind.Utc);
+        world.Database.SaveChanges();
+        world.Database.ChangeTracker.Clear();
+        var listed = (PagedResult<UserResponse>)Value(await controller.GetUsersPaged(null, null))!;
+        check(Text(listed.Items.Single(x => x.LastLoginAtUtc is not null).LastLoginAtUtc) == "\"2026-12-29T15:00:00Z\"",
+            "Times are sent as UTC, so that the console can show them in the reader's own time zone");
     }
 
     private static async Task AuditAsync(Action<bool, string> check)

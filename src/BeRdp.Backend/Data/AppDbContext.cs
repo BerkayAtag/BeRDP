@@ -1,5 +1,6 @@
 using BeRdp.Backend.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace BeRdp.Backend.Data;
 
@@ -11,6 +12,13 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
     public DbSet<MachineAdGroupEntitlement> MachineAdGroupEntitlements => Set<MachineAdGroupEntitlement>();
     public DbSet<AdminAccessGroup> AdminAccessGroups => Set<AdminAccessGroup>();
     public DbSet<SystemSetting> SystemSettings => Set<SystemSetting>();
+
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder) =>
+        configurationBuilder.Properties<DateTime>().HaveConversion<UtcConverter>();
+
+    // SQLite does not store the time zone; without it, clients would read these times as their local time.
+    private sealed class UtcConverter()
+        : ValueConverter<DateTime, DateTime>(value => value, value => DateTime.SpecifyKind(value, DateTimeKind.Utc));
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
