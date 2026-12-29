@@ -45,7 +45,8 @@ try {
     if ($rejected.ExitCode -eq 0 -or (Test-Path $clientKey)) { throw 'Legacy rdphost task was not rejected before installation' }
     Write-Host 'PASS legacy rdphost task fails before installation'
     # Release 1.8.0 always wrote this value, also when nobody had chosen anything.
-    New-Item 'HKLM:\SOFTWARE\BeRDP\Client' -Force | Set-ItemProperty -Name UseWindowsSso -Value 0 -Type DWord
+    New-Item 'HKLM:\SOFTWARE\BeRDP\Client' -Force | Out-Null
+    New-ItemProperty 'HKLM:\SOFTWARE\BeRDP\Client' -Name UseWindowsSso -Value 0 -PropertyType DWord | Out-Null
     $clientArguments = $common + @('/BACKENDURL="https://berdp.example.test/api"',"/DIR=`"$testRoot/Client`"", "/LOG=`"$testRoot/client.log`"")
     foreach ($step in @(@{Options=@();Expected=$null}, @{Options=@('/SSO=0');Expected='Off'}, @{Options=@();Expected='Off'},
                         @{Options=@('/SSO=1');Expected='On'}, @{Options=@('/SSO=auto');Expected=$null})) {
