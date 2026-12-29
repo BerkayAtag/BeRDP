@@ -19,7 +19,8 @@ namespace BeRdp.Backend.Controllers;
 public class MachinesController(
     AppDbContext dbContext,
     IHubContext<AssignmentsHub> hubContext,
-    IRdpAvailabilityService rdpAvailabilityService) : ControllerBase
+    IRdpAvailabilityService rdpAvailabilityService,
+    IActiveDirectoryConfigurationService activeDirectoryConfigurationService) : ControllerBase
 {
     [HttpGet("machines/{id:guid}")]
     public async Task<ActionResult<MachineResponse>> GetAssignedMachine(Guid id, CancellationToken cancellationToken)
@@ -237,29 +238,19 @@ public class MachinesController(
     private async Task<ActionResult<MachineResponse>> SaveMachine(
         CreateMachineRequest request, Guid? id, CancellationToken cancellationToken)
     {
+        var current = await dbContext.Machines.AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+        var (ipAddress, rdpHostName, addressError) = await ReadAddressAsync(request, current, cancellationToken);
+        if (ipAddress is null)
+        {
+            return BadRequest(new { message = addressError });
+        }
+        if (await FindAddressOwnerAsync(ipAddress, id, cancellationToken) is { } owner)
+        {
+            return Conflict(new { message = $"Bu bilgisayar zaten \"{owner.Name}\" adıyla kayıtlı." });
+        }
         if (string.IsNullOrWhiteSpace(request.Name))
         {
-            return BadRequest(new { message = "Makine adı zorunludur." });
-        }
-
-        var ipAddress = (request.IpAddress ?? string.Empty).Trim();
-        if (!IPAddress.TryParse(ipAddress, out var parsedAddress))
-        {
-            return BadRequest(new { message = "IP adresi geçersiz." });
-        }
-
-        ipAddress = parsedAddress.ToString();
-        var rdpHostName = request.RdpHostName?.Trim().ToLowerInvariant();
-        if (!string.IsNullOrEmpty(rdpHostName) &&
-            (Uri.CheckHostName(rdpHostName) != UriHostNameType.Dns || !rdpHostName.Contains('.') ||
-             rdpHostName.Any(char.IsWhiteSpace)))
-        {
-            return BadRequest(new { message = "RDP DNS adı tam domain adı olmalıdır (örnek: vm01.example.test)." });
-        }
-        var exists = await dbContext.Machines.AnyAsync(x => x.IpAddress == ipAddress && x.Id != id, cancellationToken);
-        if (exists)
-        {
-            return Conflict(new { message = "Bu IP adresi zaten kayıtlı." });
+            request.Name = rdpHostName?.Split('.')[0].ToUpperInvariant() ?? ipAddress;
         }
 
         var entitledUserIds = (request.EntitledUserIds ?? [])
@@ -273,13 +264,13 @@ public class MachinesController(
                 .CountAsync(x => entitledUserIds.Contains(x.Id), cancellationToken);
             if (validUserCount != entitledUserIds.Count)
             {
-                return BadRequest(new { message = "Entitlement listesinde geçersiz kullanıcılar var." });
+                return BadRequest(new { message = "Erişim listesindeki bazı kullanıcılar artık kayıtlı değil. Sayfayı yenileyip yeniden deneyin." });
             }
         }
 
         if ((request.EntitledAdGroups ?? []).Any(group => group is null || string.IsNullOrWhiteSpace(group.GroupName)))
         {
-            return BadRequest(new { message = "Entitlement listesinde boş AD grubu olamaz." });
+            return BadRequest(new { message = "Erişim listesinde adı boş bir AD grubu var." });
         }
 
         var entitledAdGroups = (request.EntitledAdGroups ?? [])
@@ -314,7 +305,7 @@ public class MachinesController(
             IpAddress = machine.IpAddress,
             RdpHostName = machine.RdpHostName,
             RdpPort = machine.RdpPort,
-            IsOnline = await rdpAvailabilityService.IsAvailableAsync(machine.IpAddress, machine.RdpPort, cancellationToken),
+            IsOnline = await rdpAvailabilityService.IsAvailableAsync(machine.RdpHostName ?? machine.IpAddress, machine.RdpPort, cancellationToken),
             AssignedUserCount = entitledUserIds.Count,
             AssignedAdGroupCount = entitledAdGroups.Count,
             AssignedUserDisplayNames = [],
@@ -325,12 +316,60 @@ public class MachinesController(
         return Created($"/machines/{machine.Id}", response);
     }
 
+    private async Task<(string? IpAddress, string? HostName, string? Error)> ReadAddressAsync(
+        CreateMachineRequest request, Machine? current, CancellationToken cancellationToken)
+    {
+        var address = request.Address?.Trim().TrimEnd('.').ToLowerInvariant();
+        var host = string.IsNullOrEmpty(address) ? request.RdpHostName?.Trim().ToLowerInvariant() : address;
+        // "10.1" would also parse, as 10.0.0.1, so an IPv4 address needs all four parts.
+        if (host is not null && IPAddress.TryParse(host, out var typed) && (host.Contains(':') || host.Count(x => x == '.') == 3))
+        {
+            return (typed.ToString(), null, null);
+        }
+        if (!string.IsNullOrEmpty(address) && !address.Contains('.') &&
+            await activeDirectoryConfigurationService.GetAsync(cancellationToken) is { Enabled: true, DomainName.Length: > 0 } directory)
+        {
+            host = $"{address}.{directory.DomainName.ToLowerInvariant()}";
+        }
+        if (!string.IsNullOrEmpty(host) && (Uri.CheckHostName(host) != UriHostNameType.Dns || !host.Contains('.') || host.Any(char.IsWhiteSpace)))
+        {
+            return (null, null, "Bilgisayarın tam adını veya IP adresini yazın (örnek: pc01.firma.local).");
+        }
+        if (string.IsNullOrEmpty(address))
+        {
+            return IPAddress.TryParse(request.IpAddress?.Trim(), out var known)
+                ? (known.ToString(), string.IsNullOrEmpty(host) ? null : host, null)
+                : (null, null, "Bilgisayar adı veya IP adresi zorunludur.");
+        }
+
+        var resolved = await rdpAvailabilityService.FindAddressAsync(host!, cancellationToken) ??
+            (string.Equals(current?.RdpHostName, host, StringComparison.OrdinalIgnoreCase) ? current!.IpAddress : null);
+        return resolved is null
+            ? (null, null, $"{host} DNS'te bulunamadı. Adı kontrol edin veya bilgisayarın IP adresini yazın.")
+            : (resolved, host, null);
+    }
+
+    /// <summary>The other machine that uses this address. An entry whose address changed since it was saved is updated instead.</summary>
+    private async Task<Machine?> FindAddressOwnerAsync(string ipAddress, Guid? id, CancellationToken cancellationToken)
+    {
+        var owner = await dbContext.Machines.SingleOrDefaultAsync(x => x.IpAddress == ipAddress && x.Id != id, cancellationToken);
+        if (owner?.RdpHostName is null || await rdpAvailabilityService.FindAddressAsync(owner.RdpHostName, cancellationToken) is not { } moved ||
+            moved == ipAddress || await dbContext.Machines.AnyAsync(x => x.IpAddress == moved, cancellationToken))
+        {
+            return owner;
+        }
+
+        owner.IpAddress = moved;
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return null;
+    }
+
     private async Task SaveMachineValuesAsync(
         Machine machine, CreateMachineRequest request, string? rdpHostName, string ipAddress,
         IReadOnlyList<Guid> entitledUserIds, IReadOnlyList<(string GroupName, string? DomainName)> entitledAdGroups,
         CancellationToken cancellationToken)
     {
-        machine.Name = request.Name.Trim();
+        machine.Name = request.Name!.Trim();
         machine.IpAddress = ipAddress;
         machine.RdpHostName = string.IsNullOrEmpty(rdpHostName) ? null : rdpHostName;
         machine.RdpPort = request.RdpPort;

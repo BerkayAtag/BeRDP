@@ -11,6 +11,8 @@ public class User
     public bool IsActiveDirectoryUser { get; set; }
     public string? DomainName { get; set; }
     public string? UserPrincipalName { get; set; }
+    /// <summary>Windows security ID. Null for local accounts and for domain accounts that have not signed in since 1.9.0.</summary>
+    public string? Sid { get; set; }
     public DateTime? LastLoginAtUtc { get; set; }
     public ICollection<UserMachine> UserMachines { get; set; } = new List<UserMachine>();
 

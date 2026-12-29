@@ -23,6 +23,8 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             entity.Property(x => x.DisplayName).HasMaxLength(128).IsRequired();
             entity.Property(x => x.DomainName).HasMaxLength(128);
             entity.Property(x => x.UserPrincipalName).HasMaxLength(256);
+            entity.HasIndex(x => x.Sid).IsUnique();
+            entity.Property(x => x.Sid).HasMaxLength(184);
         });
 
         modelBuilder.Entity<Machine>(entity =>

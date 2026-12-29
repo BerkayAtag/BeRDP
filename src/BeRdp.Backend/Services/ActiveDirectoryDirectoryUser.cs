@@ -8,4 +8,5 @@ public class ActiveDirectoryDirectoryUser
     public string? DistinguishedName { get; init; }
     public string? Sid { get; init; }
     public required string DomainName { get; init; }
+    public DateTime? PasswordLastSetUtc { get; init; }
 }

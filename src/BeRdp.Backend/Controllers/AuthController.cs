@@ -1,17 +1,18 @@
+using System.Net;
+using System.Security.Claims;
+using System.Security.Principal;
+using System.Text;
 using BeRdp.Backend.Data;
 using BeRdp.Backend.Dtos.Auth;
-using BeRdp.Backend.Services;
-using Microsoft.AspNetCore.Authorization;
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.EntityFrameworkCore;
-using System.Security.Claims;
-using System.Text;
 using BeRdp.Backend.Dtos.Requests;
 using BeRdp.Backend.Models;
-using Microsoft.AspNetCore.RateLimiting;
+using BeRdp.Backend.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Negotiate;
-using System.Security.Principal;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.EntityFrameworkCore;
 
 namespace BeRdp.Backend.Controllers;
 
@@ -22,123 +23,149 @@ public class AuthController(
     IJwtTokenService jwtTokenService,
     IActiveDirectoryConfigurationService activeDirectoryConfigurationService,
     IActiveDirectoryService activeDirectoryService,
+    DirectorySignInService directorySignInService,
     UserAuthorizationService authorizationService,
-    ILogger<AuthController> logger,
-    IConfiguration configuration) : ControllerBase
+    LoginThrottle throttle,
+    ILogger<AuthController> logger) : ControllerBase
 {
+    // Verified for unknown names, so that they take as long to refuse as a wrong password.
+    private static readonly Lazy<string> UnknownUserHash = new(() => BCrypt.Net.BCrypt.HashPassword(Guid.NewGuid().ToString()));
+
+    [AllowAnonymous]
+    [HttpGet("login/options")]
+    public IActionResult GetLoginOptions([FromServices] IConfiguration configuration, [FromServices] IDomainMembership membership) =>
+        Ok(new { windowsSso = WindowsSignIn.IsEnabled(configuration, membership) });
+
     [AllowAnonymous]
     [EnableRateLimiting("login")]
     [HttpPost("login")]
     public async Task<ActionResult<LoginResponse>> Login([FromBody] LoginRequest request, CancellationToken cancellationToken)
     {
-        var username = (request.Username ?? string.Empty).Trim().ToLowerInvariant();
-        if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(request.Password))
+        var identifier = (request.Username ?? string.Empty).Trim();
+        if (identifier.Length == 0 || string.IsNullOrWhiteSpace(request.Password))
         {
-            return Unauthorized(new { message = "Kullanıcı adı veya parola hatalı." });
+            return InvalidCredentials();
+        }
+        if (!throttle.TryBegin(identifier, ClientAddress, out var retryAfter))
+        {
+            return TooManyAttempts(retryAfter);
         }
 
-        var matches = await LoginIdentityResolver.ResolveUsersAsync(dbContext, username, cancellationToken);
-        if (matches.Count > 1)
+        var (local, isExactLocal) = await LoginIdentityResolver.FindLocalUserAsync(dbContext, identifier, cancellationToken);
+        var configuration = await activeDirectoryConfigurationService.GetAsync(cancellationToken);
+        if (configuration.Enabled && !isExactLocal)
         {
-            return BadRequest(new { message = "Bu kullanıcı adı birden fazla domaine ait. Lütfen domain\\kullanıcı veya kullanıcı@domain biçiminde giriş yapın." });
-        }
-        if (matches.Count == 0)
-        {
-            return Unauthorized(new { message = "Kullanıcı adı veya parola hatalı." });
-        }
-        var user = matches[0];
-
-        var isAuthenticated = false;
-        var adGroupNames = Array.Empty<string>();
-        if (user.IsActiveDirectoryUser)
-        {
-            var activeDirectoryConfiguration = await activeDirectoryConfigurationService.GetAsync(cancellationToken);
-            if (!string.IsNullOrWhiteSpace(user.DomainName) &&
-                !ActiveDirectoryIdentity.DomainMatches(user.DomainName, activeDirectoryConfiguration.DomainName))
-                return Unauthorized(new { message = "Hesabın domain bilgisi yapılandırılan dizinle eşleşmiyor." });
             try
             {
-                isAuthenticated = await activeDirectoryService.ValidateCredentialsAsync(
-                    user.UserPrincipalName ?? user.Username,
-                    request.Password,
-                    activeDirectoryConfiguration,
-                    cancellationToken);
-                if (isAuthenticated)
+                var account = await activeDirectoryService.AuthenticateAsync(identifier, request.Password, configuration, cancellationToken);
+                if (account is not null)
                 {
-                    adGroupNames = (await activeDirectoryService.GetUserGroupNamesAsync(
-                        user.UserPrincipalName ?? user.Username, activeDirectoryConfiguration, cancellationToken)).ToArray();
+                    throttle.Succeed(identifier, ClientAddress);
+                    return await SignInDirectoryUserAsync(account, configuration, cancellationToken);
                 }
             }
             catch (InvalidOperationException ex)
             {
                 logger.LogWarning(ex, "AD login could not be completed.");
-                return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = ex.Message });
+                if (local is null)
+                {
+                    throttle.Cancel(identifier, ClientAddress);
+                    return DirectoryUnavailable();
+                }
             }
         }
-        else if (!string.IsNullOrWhiteSpace(user.PasswordHash))
+
+        var isValid = BCrypt.Net.BCrypt.Verify(request.Password,
+            string.IsNullOrEmpty(local?.PasswordHash) ? UnknownUserHash.Value : local.PasswordHash);
+        if (local is null || string.IsNullOrEmpty(local.PasswordHash) || !isValid)
         {
-            isAuthenticated = BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash);
+            return InvalidCredentials();
         }
 
-        if (!isAuthenticated)
-        {
-            return Unauthorized(new { message = "Kullanıcı adı veya parola hatalı." });
-        }
-
+        throttle.Succeed(identifier, ClientAddress);
         // Console access is enforced by the Admin Console UI and the protected
         // admin endpoints; entitlement-only users still need a client token.
-        return Ok(await CreateLoginResponseAsync(user, adGroupNames, cancellationToken));
+        return Ok(await CreateLoginResponseAsync(local, [], cancellationToken));
     }
 
     [AllowAnonymous]
     [EnableRateLimiting("login")]
     [HttpPost("login/windows")]
-    public async Task<ActionResult<LoginResponse>> LoginWithWindows(CancellationToken cancellationToken)
+    public async Task<ActionResult<LoginResponse>> LoginWithWindows(
+        [FromServices] IConfiguration configuration, [FromServices] IDomainMembership membership, CancellationToken cancellationToken)
     {
-        if (!configuration.GetValue<bool>("WindowsAuthentication:Enabled") || !OperatingSystem.IsWindows())
+        if (!OperatingSystem.IsWindows() || !WindowsSignIn.IsEnabled(configuration, membership))
         {
             return StatusCode(StatusCodes.Status503ServiceUnavailable,
-                new { message = "Sunucuda Windows SSO etkin değil. Server Setup /SSO=1 ile yapılandırılmalıdır." });
+                new { code = "sso_disabled", message = "Windows hesabıyla giriş bu sunucuda kapalı. Kullanıcı adı ve parolanızla giriş yapın." });
         }
         var result = await HttpContext.AuthenticateAsync(NegotiateDefaults.AuthenticationScheme);
-        if (!result.Succeeded || result.Principal?.Identity is not WindowsIdentity identity ||
-            string.IsNullOrEmpty(identity.Name) || identity.User is null)
+        if (!result.Succeeded || result.Principal?.Identity is not WindowsIdentity { User: not null } identity)
         {
             return Challenge(NegotiateDefaults.AuthenticationScheme);
         }
+        if (!WindowsSignIn.IsKerberos(identity))
+        {
+            return Unauthorized(new { code = "kerberos_required", message = WindowsSignIn.KerberosRequired });
+        }
         try
         {
-            var adConfiguration = await activeDirectoryConfigurationService.GetAsync(cancellationToken);
-            var directoryUser = await activeDirectoryService.GetUserBySidAsync(
-                identity.User.Value, adConfiguration, cancellationToken);
-            var sam = directoryUser.SamAccountName.ToLowerInvariant();
-            var domain = directoryUser.DomainName.ToLowerInvariant();
-            var upn = directoryUser.UserPrincipalName?.ToLowerInvariant();
-            var canonicalUsername = $"{domain}\\{sam}";
-            var candidates = await dbContext.Users.Where(x => x.IsActiveDirectoryUser)
-                .Where(x => x.Username.ToLower() == sam || x.Username.ToLower() == canonicalUsername ||
-                    (upn != null && (x.Username.ToLower() == upn ||
-                        (x.UserPrincipalName != null && x.UserPrincipalName.ToLower() == upn))))
-                .ToListAsync(cancellationToken);
-            var matches = candidates.Where(x => ActiveDirectoryIdentity.Matches(x, directoryUser)).Take(2).ToList();
-            if (matches.Count != 1)
-            {
-                logger.LogWarning("Windows SSO identity did not resolve to one imported AD user.");
-                return StatusCode(StatusCodes.Status403Forbidden,
-                    new { message = "Windows hesabınız BeRDP AD kullanıcı havuzunda tekil olarak bulunamadı. Yöneticiniz hesabınızı eklemelidir." });
-            }
-            var user = matches[0];
-
-            var directoryIdentity = directoryUser.UserPrincipalName ??
-                $"{directoryUser.DomainName}\\{directoryUser.SamAccountName}";
-            var groups = await activeDirectoryService.GetUserGroupNamesAsync(directoryIdentity, adConfiguration, cancellationToken);
-            return Ok(await CreateLoginResponseAsync(user, groups, cancellationToken));
+            var directoryConfiguration = await activeDirectoryConfigurationService.GetAsync(cancellationToken);
+            var account = await activeDirectoryService.FindBySidAsync(identity.User.Value, directoryConfiguration, cancellationToken);
+            return account is null
+                ? NoAccess("Windows hesabınız BeRDP'nin bağlı olduğu domainde bulunamadı veya etkin değil.")
+                : await SignInDirectoryUserAsync(account, directoryConfiguration, cancellationToken);
         }
         catch (InvalidOperationException ex)
         {
             logger.LogWarning(ex, "Windows SSO AD identity resolution failed.");
-            return StatusCode(StatusCodes.Status503ServiceUnavailable, new { message = ex.Message });
+            return DirectoryUnavailable();
         }
+    }
+
+    [Authorize]
+    [EnableRateLimiting("login")]
+    [HttpPost("account/password")]
+    public async Task<IActionResult> ChangePassword(
+        [FromBody] ChangePasswordRequest request,
+        CancellationToken cancellationToken)
+    {
+        var userId = Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
+        var user = await dbContext.Users.SingleAsync(x => x.Id == userId, cancellationToken);
+        if (user.IsActiveDirectoryUser)
+        {
+            return BadRequest(new { message = "AD parolası domain üzerinden değiştirilmelidir." });
+        }
+        if (Encoding.UTF8.GetByteCount(request.NewPassword) > 72)
+        {
+            return BadRequest(new { message = "Yeni parola UTF-8 olarak en fazla 72 byte olabilir." });
+        }
+        // A stolen session must not become a way to guess the password.
+        if (!throttle.TryBegin(user.Username, ClientAddress, out var retryAfter))
+        {
+            return TooManyAttempts(retryAfter);
+        }
+        if (!BCrypt.Net.BCrypt.Verify(request.CurrentPassword, user.PasswordHash))
+        {
+            return BadRequest(new { message = "Mevcut parola hatalı." });
+        }
+
+        throttle.Succeed(user.Username, ClientAddress);
+        user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword);
+        user.SecurityStamp = Guid.NewGuid().ToString("N");
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return Ok(new { message = "Parola değiştirildi. Tüm oturumlar iptal edildi; yeniden giriş yapın." });
+    }
+
+    private IPAddress? ClientAddress => HttpContext.Connection.RemoteIpAddress;
+
+    private async Task<ActionResult<LoginResponse>> SignInDirectoryUserAsync(
+        ActiveDirectoryDirectoryUser account, ActiveDirectoryConfiguration configuration, CancellationToken cancellationToken)
+    {
+        var result = await directorySignInService.SignInAsync(account, configuration, cancellationToken);
+        return result.User is null
+            ? NoAccess(result.Refusal!)
+            : Ok(await CreateLoginResponseAsync(result.User, result.Groups, cancellationToken));
     }
 
     private async Task<LoginResponse> CreateLoginResponseAsync(
@@ -159,7 +186,7 @@ public class AuthController(
             DisplayName = user.DisplayName,
             IsAdmin = effectiveIsAdmin,
             IsActiveDirectoryUser = user.IsActiveDirectoryUser,
-            RdpUsername = ResolveRdpUsername(user),
+            RdpUsername = ActiveDirectoryIdentity.RdpUsernameOf(user) ?? user.Username,
             Token = token,
             LastLoginAtUtc = previousLastLogin,
             CanAccessAdminConsole = console.CanAccess,
@@ -167,51 +194,19 @@ public class AuthController(
         };
     }
 
-    [Authorize]
-    [HttpPost("account/password")]
-    public async Task<IActionResult> ChangePassword(
-        [FromBody] ChangePasswordRequest request,
-        CancellationToken cancellationToken)
-    {
-        var userId = Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
-        var user = await dbContext.Users.SingleAsync(x => x.Id == userId, cancellationToken);
-        if (user.IsActiveDirectoryUser)
-        {
-            return BadRequest(new { message = "AD parolası domain üzerinden değiştirilmelidir." });
-        }
-        if (!BCrypt.Net.BCrypt.Verify(request.CurrentPassword, user.PasswordHash))
-        {
-            return BadRequest(new { message = "Mevcut parola hatalı." });
-        }
-        if (Encoding.UTF8.GetByteCount(request.NewPassword) > 72)
-        {
-            return BadRequest(new { message = "Yeni parola UTF-8 olarak en fazla 72 byte olabilir." });
-        }
+    // One answer for every wrong combination, so that it does not reveal which accounts exist.
+    private UnauthorizedObjectResult InvalidCredentials() =>
+        Unauthorized(new { message = "Kullanıcı adı veya parola hatalı." });
 
-        user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword);
-        user.SecurityStamp = Guid.NewGuid().ToString("N");
-        await dbContext.SaveChangesAsync(cancellationToken);
-        return Ok(new { message = "Parola değiştirildi. Tüm oturumlar iptal edildi; yeniden giriş yapın." });
-    }
+    private ObjectResult NoAccess(string message) =>
+        StatusCode(StatusCodes.Status403Forbidden, new { code = "no_access", message });
 
-    private static string ResolveRdpUsername(User user)
+    private ObjectResult DirectoryUnavailable() => StatusCode(StatusCodes.Status503ServiceUnavailable, new
     {
-        if (!user.IsActiveDirectoryUser)
-        {
-            return user.Username;
-        }
-        if (!string.IsNullOrWhiteSpace(user.UserPrincipalName))
-        {
-            return user.UserPrincipalName;
-        }
-        if (user.Username.Contains('\\') || user.Username.Contains('@'))
-        {
-            return user.Username;
-        }
-        if (!string.IsNullOrWhiteSpace(user.DomainName))
-        {
-            return $"{user.DomainName}\\{user.Username}";
-        }
-        return user.Username;
-    }
+        code = "directory_unavailable",
+        message = "Şirket dizinine şu anda ulaşılamıyor. Biraz sonra yeniden deneyin; sürerse BT yöneticinize haber verin."
+    });
+
+    private ObjectResult TooManyAttempts(TimeSpan retryAfter) =>
+        StatusCode(StatusCodes.Status429TooManyRequests, new { code = "too_many_attempts", message = LoginThrottle.Describe(retryAfter) });
 }

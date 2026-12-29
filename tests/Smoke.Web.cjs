@@ -5,13 +5,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
-const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '..');
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'BeRDP-web-'));
 const password = crypto.randomBytes(24).toString('base64');
 const env = { ...process.env, ASPNETCORE_ENVIRONMENT: 'Production',
   Storage__DataDirectory: temp, Jwt__Key: crypto.randomBytes(48).toString('base64'),
-  Cors__AllowedOrigins__0: 'http://127.0.0.1:5517' };
+  Cors__AllowedOrigins__0: 'http://127.0.0.1:5517',
+  // Installers up to 1.8.0 added clear-text network origins like this one.
+  Cors__AllowedOrigins__1: 'http://server01:5173' };
 const backend = path.join(root, 'src/BeRdp.Backend');
 const portal = path.join(root, 'src/BeRdp.AdminConsole');
 const dll = path.join(backend, 'bin/Release/net10.0/BeRdp.Backend.dll');
@@ -21,13 +22,42 @@ if (bootstrap.status !== 0) throw new Error('Bootstrap failed: ' + bootstrap.std
 const children = [];
 let browser;
 let passed = 0;
-function check(condition, message) { assert.ok(condition, message); passed++; console.log('PASS ' + message); }
-async function api(route, token, method = 'GET', body) {
+const failures = [];
+function check(condition, message) {
+  if (condition) passed++; else failures.push(message);
+  console.log((condition ? 'PASS ' : 'FAIL ') + message);
+}
+async function api(route, token, method = 'GET', body, headers = {}) {
   const response = await fetch('http://127.0.0.1:5501' + route, { method,
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
     body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await response.text();
   return { status: response.status, body: text ? JSON.parse(text) : null, headers: response.headers };
+}
+// The published service behind its TLS proxy: every request arrives from this computer.
+async function securityChecks(token) {
+  const cors = async origin => (await api('/health', null, 'GET', undefined, { Origin: origin })).headers.get('access-control-allow-origin');
+  check(await cors('http://127.0.0.1:5517') === 'http://127.0.0.1:5517' && await cors('http://server01:5173') === null,
+    'A clear-text network origin gets no access even when an old configuration lists it');
+  const from = (address, name = 'qa-guess') => api('/login', null, 'POST', { username: name, password: 'wrong' }, { 'X-Forwarded-For': address });
+  for (let i = 0; i < 5; i++) await from('203.0.113.7');
+  const blocked = await from('203.0.113.7');
+  check(blocked.status === 429 && (await from('203.0.113.8')).status === 401,
+    'Guessing is limited per account and real client address, not per proxy');
+  for (let i = 0; i < 4; i++) await from('203.0.113.9', 'qa-spoof');
+  await from('198.51.100.1, 203.0.113.9', 'qa-spoof');
+  check((await from('198.51.100.2, 203.0.113.9', 'qa-spoof')).status === 429, 'A client cannot pick its own address through a forged header');
+  const ntlm = 'Negotiate ' + Buffer.from('NTLMSSP\0\x01\0\0\0').toString('base64');
+  const refused = await api('/login/windows', null, 'POST', {}, { Authorization: ntlm });
+  check(refused.status === 401 && refused.body?.code === 'kerberos_required' && !refused.headers.get('www-authenticate'),
+    'Windows SSO refuses NTLM without starting a handshake');
+  check((await api('/login/options')).body?.windowsSso === false, 'The login screen learns that Windows SSO is off on this server');
+  const negotiate = '/hubs/assignments/negotiate?negotiateVersion=1';
+  check((await api(negotiate + '&access_token=' + token, null, 'POST')).status === 401 && (await api(negotiate, token, 'POST')).status === 200,
+    'Session tokens are accepted in the header only, never in an address that proxies write to their logs');
+  const health = await api('/health');
+  check(!health.headers.get('server') && health.headers.get('x-content-type-options') === 'nosniff', 'Answers do not advertise the server software');
+  check((await api('/users', token, 'POST', { username: 'big', displayName: 'x'.repeat(1100000), password })).status === 413, 'Oversized requests are refused');
 }
 async function ready(url) {
   for (let i = 0; i < 100; i++) {
@@ -60,6 +90,7 @@ async function ready(url) {
     await api('/machines/' + machine.body.id, token, 'PUT', { ...data, entitledUserIds: [] });
     check((await api('/machines/' + machine.body.id, member)).status === 404, 'Revoked assignment blocks next native launch lookup');
     check((await api('/users/' + login.body.userId + '/role', token, 'PUT', { isAdmin: false, canAccessAdminConsole: false })).status === 400, 'Last local administrator is protected');
+    await securityChecks(token);
     // Documentation screenshots come from Screenshots.Web.cjs; smoke captures stay in the temp folder.
     const screenshotDir = path.join(temp, 'screenshots'); fs.mkdirSync(screenshotDir, { recursive: true });
     browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
@@ -84,6 +115,7 @@ async function ready(url) {
     await mock.addScriptTag({ path: path.join(__dirname, 'AdminConsole.Regression.js') });
     const regression = await mock.evaluate(() => window.runBeRdpAdminRegression());
     console.log(JSON.stringify(regression, null, 2));
+    if (failures.length) throw new Error(`${failures.length} live checks failed:\n  - ` + failures.join('\n  - '));
     console.log(`SUCCESS: ${passed} live checks, ${regression.passed} browser regression checks.`);
   } finally {
     if (browser) await browser.close();

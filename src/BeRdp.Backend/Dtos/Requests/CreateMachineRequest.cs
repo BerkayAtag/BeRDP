@@ -4,13 +4,17 @@ namespace BeRdp.Backend.Dtos.Requests;
 
 public class CreateMachineRequest
 {
-    [Required]
+    /// <summary>Shown to users; the computer name is used when it is left empty.</summary>
     [MaxLength(128)]
-    public string Name { get; set; } = string.Empty;
+    public string? Name { get; set; }
 
-    [Required]
+    /// <summary>Computer name or IP address. The other one is looked up by the server.</summary>
+    [MaxLength(253)]
+    public string? Address { get; set; }
+
+    /// <summary>Used only without <see cref="Address"/>, by callers that already know both values.</summary>
     [MaxLength(45)]
-    public string IpAddress { get; set; } = string.Empty;
+    public string? IpAddress { get; set; }
     [MaxLength(253)]
     public string? RdpHostName { get; set; }
 

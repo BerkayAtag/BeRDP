@@ -9,7 +9,8 @@ namespace BeRdp.Backend.Services;
 public class ActiveDirectoryConfigurationService(
     AppDbContext dbContext,
     IConfiguration configuration,
-    IDataProtectionProvider dataProtectionProvider) : IActiveDirectoryConfigurationService
+    IDataProtectionProvider dataProtectionProvider,
+    IDomainMembership? domainMembership = null) : IActiveDirectoryConfigurationService
 {
     private const string ProtectedPasswordPrefix = "protected:v1:";
     private readonly IDataProtector _passwordProtector =
@@ -55,6 +56,13 @@ public class ActiveDirectoryConfigurationService(
         {
             await UpsertAsync(KeyBindPassword, ProtectedPasswordPrefix + _passwordProtector.Protect(legacyPassword), cancellationToken);
             await dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        // A joined server needs no setup: its own domain is used until someone saves another choice.
+        if (!overrides.ContainsKey(KeyEnabled) && string.IsNullOrWhiteSpace(defaults.DomainName) &&
+            domainMembership?.DnsDomainName is { } joinedDomain)
+        {
+            return new ActiveDirectoryConfiguration { Enabled = true, DomainName = joinedDomain, IsDetected = true };
         }
 
         return new ActiveDirectoryConfiguration

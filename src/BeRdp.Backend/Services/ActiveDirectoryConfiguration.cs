@@ -8,4 +8,6 @@ public class ActiveDirectoryConfiguration
     public bool UseMachineCredentials { get; set; } = true;
     public string? BindUsername { get; set; }
     public string? BindPassword { get; set; }
+    /// <summary>True when nothing is configured and the domain of this server is used.</summary>
+    public bool IsDetected { get; set; }
 }

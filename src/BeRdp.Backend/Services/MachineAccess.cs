@@ -14,4 +14,14 @@ public static class MachineAccess
                 ? groups.Contains(e.GroupName.ToLower())
                 : groups.Contains((e.DomainName + "\\" + e.GroupName).ToLower())));
     }
+
+    /// <summary>The machine grants that one of the given directory groups satisfies.</summary>
+    public static IQueryable<MachineAdGroupEntitlement> GrantedTo(
+        IQueryable<MachineAdGroupEntitlement> query, IReadOnlyList<string> groupNames)
+    {
+        var groups = groupNames.Select(x => x.Trim().ToLowerInvariant()).Where(x => x.Length > 0).Distinct().ToList();
+        return query.Where(e => e.DomainName == null
+            ? groups.Contains(e.GroupName.ToLower())
+            : groups.Contains((e.DomainName + "\\" + e.GroupName).ToLower()));
+    }
 }

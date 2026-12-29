@@ -168,16 +168,20 @@ var directoryPrincipal = new ClaimsPrincipal(new ClaimsIdentity([
     new Claim("security_stamp", directorySessionUser.SecurityStamp),
     new Claim("ad_group", "revoked-group")
 ], "regression"));
-var liveDirectory = new RegressionDirectoryService { Groups = ["current-group"] };
+var liveDirectory = new FakeDirectory();
+var liveAccount = liveDirectory.Add("ad-validation", "S-1-5-21-1-1-1-1100", "ad-validation@corp.example", "current-group");
 var directoryValidator = new SessionTokenValidator(context, new UserAuthorizationService(context), directoryConfig, liveDirectory);
 Check(await directoryValidator.ValidateAsync(directoryPrincipal, CancellationToken.None) &&
     directoryPrincipal.HasClaim("ad_group", "current-group") && !directoryPrincipal.HasClaim("ad_group", "revoked-group"),
     "AD session replaces stale token groups with current directory membership");
-liveDirectory.Groups = [];
+liveAccount.Groups = [];
 Check(await directoryValidator.ValidateAsync(directoryPrincipal, CancellationToken.None) &&
     !directoryPrincipal.HasClaim(c => c.Type == "ad_group"), "AD group removal takes effect on the next request");
+liveAccount.Enabled = false;
+Check(!await directoryValidator.ValidateAsync(directoryPrincipal, CancellationToken.None), "A disabled domain account loses its session");
+liveAccount.Enabled = true;
 liveDirectory.Unavailable = true;
-Check(!await directoryValidator.ValidateAsync(directoryPrincipal, CancellationToken.None), "Directory failure or disabled account fails closed");
+Check(!await directoryValidator.ValidateAsync(directoryPrincipal, CancellationToken.None), "Directory failure fails closed");
 context.Users.Remove(directorySessionUser);
 context.SaveChanges();
 
@@ -340,7 +344,8 @@ using var services = new ServiceCollection().AddLogging().AddSignalR().Services.
 var hubContext = services.GetRequiredService<IHubContext<AssignmentsHub>>();
 var authService = new UserAuthorizationService(context);
 var availabilityProbe = new RegressionAvailability();
-var machinesController = new MachinesController(context, hubContext, availabilityProbe)
+var machinesController = new MachinesController(context, hubContext, availabilityProbe,
+    new ActiveDirectoryConfigurationService(context, new ConfigurationBuilder().Build(), new EphemeralDataProtectionProvider()))
 {
     ControllerContext = new ControllerContext
     {
@@ -492,15 +497,22 @@ context.Users.AddRange(
     new User { Username = @"corp.example\shared01", DisplayName = "Shared AD", IsActiveDirectoryUser = true, DomainName = "corp.example" });
 context.SaveChanges();
 
-var loginDirectory = new RegressionDirectoryService();
+var loginDirectory = new FakeDirectory();
+loginDirectory.Add("aduser", "S-1-5-21-1-1-1-1201", "aduser@corp.example");
+loginDirectory.Add("noupn", "S-1-5-21-1-1-1-1202");
+loginDirectory.Add("upnonly", "S-1-5-21-1-1-1-1203", "upnonly@corp.example");
+loginDirectory.Add("dupuser", "S-1-5-21-1-1-1-1204");
+loginDirectory.Add("shared01", "S-1-5-21-1-1-1-1205");
 var authController = new AuthController(
     context,
     new JwtTokenService(configuration),
     directoryConfig,
     loginDirectory,
+    new DirectorySignInService(context, loginDirectory, new UserAuthorizationService(context), NullLogger<DirectorySignInService>.Instance),
     new UserAuthorizationService(context),
-    NullLogger<AuthController>.Instance,
-    configuration)
+    // The matrix below tries many identifiers from one address; SecurityChecks covers the limit itself.
+    new LoginThrottle(new SecurityChecks.ManualClock()),
+    NullLogger<AuthController>.Instance)
 {
     ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
 };
@@ -582,7 +594,7 @@ Check(adLogin.IsActiveDirectoryUser && adLogin.Username == @"corp.example\aduser
 await LoginOkAsync(@"corp\aduser", "AdPass123!", "AD user logs in with the NetBIOS domain prefix");
 await LoginOkAsync(@"corp.example\aduser", "AdPass123!", "AD user logs in with the DNS domain prefix");
 await LoginOkAsync("aduser@corp.example", "AdPass123!", "AD user logs in with the stored UPN");
-Check(loginDirectory.LastValidatedUsername == "aduser@corp.example", "AD authentication uses the canonical UPN rather than a stored domain alias");
+Check(adLogin.RdpUsername == "aduser@corp.example", "The Windows user name comes from the directory rather than the typed alias");
 await LoginOkAsync("aduser@CORP", "AdPass123!", "AD user logs in with a NetBIOS UPN suffix");
 await LoginOkAsync("noupn@corp.example", "AdPass123!", "AD user without a stored UPN resolves through its domain");
 Check((await authController.Login(new LoginRequest { Username = "otheruser@staff.example", Password = "AdPass123!" }, CancellationToken.None)).Result is UnauthorizedObjectResult, "Foreign directory account cannot authenticate against configured domain");
@@ -597,8 +609,8 @@ await LoginRejectedAsync("upnonly@staff.example", "AdPass123!", 401,
     "A UPN-only AD account rejects a different FQDN suffix");
 await LoginRejectedAsync(@"staff.example\aduser", "AdPass123!", 401,
     "A wrong domain prefix does not match another domain's AD account");
-await LoginRejectedAsync("dupuser", "AdPass123!", 400,
-    "An ambiguous plain SAM returns guidance instead of guessing a domain");
+Check((await LoginOkAsync("dupuser", "AdPass123!", "A plain name belongs to the configured domain")).Username == @"corp.example\dupuser",
+    "Another domain's account with the same name is never chosen");
 await LoginOkAsync(@"corp\dupuser", "AdPass123!", "An ambiguous SAM resolves with the NetBIOS domain prefix");
 await LoginRejectedAsync(@"staff.example\dupuser", "AdPass123!", 401, "Foreign-domain duplicate SAM cannot authenticate against configured directory");
 await LoginRejectedAsync("user01", "WrongPassword!", 401, "Wrong password is rejected for a local entitlement user");
@@ -623,6 +635,8 @@ var usernameMaxLength = typeof(LoginRequest).GetProperty(nameof(LoginRequest.Use
 Check(usernameMaxLength >= 256, "Login accepts long UPN/domain-qualified identifiers");
 
 await SecurityChecks.RunAsync(Check);
+await DirectorySignInChecks.RunAsync(Check);
+await ConsoleApiChecks.RunAsync(Check);
 
 if (failures.Count > 0)
 {
@@ -633,54 +647,6 @@ if (failures.Count > 0)
 Console.WriteLine($"SUCCESS: {passed} regression checks passed.");
 return 0;
 
-sealed class RegressionDirectoryService : IActiveDirectoryService
-{
-    private const string Password = "AdPass123!";
-    public string? LastValidatedUsername { get; private set; }
-    public IReadOnlyList<string> Groups { get; set; } = [];
-    public bool Unavailable { get; set; }
-
-    public Task<ActiveDirectoryDirectoryUser> GetUserBySidAsync(
-        string sid,
-        ActiveDirectoryConfiguration configuration,
-        CancellationToken cancellationToken)
-        => throw new InvalidOperationException("SID lookup is not used in the login matrix.");
-
-    public Task TestConnectionAsync(ActiveDirectoryConfiguration configuration, CancellationToken cancellationToken)
-        => Task.CompletedTask;
-
-    public Task<bool> ValidateCredentialsAsync(
-        string username,
-        string password,
-        ActiveDirectoryConfiguration configuration,
-        CancellationToken cancellationToken)
-    {
-        LastValidatedUsername = username;
-        return Task.FromResult(password == Password);
-    }
-
-    public Task<IReadOnlyList<ActiveDirectoryDirectoryUser>> SearchUsersAsync(
-        string query,
-        int limit,
-        ActiveDirectoryConfiguration configuration,
-        CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<ActiveDirectoryDirectoryUser>>([]);
-
-    public Task<IReadOnlyList<ActiveDirectoryDirectoryGroup>> SearchGroupsAsync(
-        string query,
-        int limit,
-        ActiveDirectoryConfiguration configuration,
-        CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<ActiveDirectoryDirectoryGroup>>([]);
-
-    public Task<IReadOnlyList<string>> GetUserGroupNamesAsync(
-        string username,
-        ActiveDirectoryConfiguration configuration,
-        CancellationToken cancellationToken)
-        => Unavailable ? throw new InvalidOperationException("Directory unavailable or account disabled")
-            : Task.FromResult(Groups);
-}
-
 sealed class RegressionAvailability : IRdpAvailabilityService
 {
     public List<string> Targets { get; } = [];
@@ -689,4 +655,5 @@ sealed class RegressionAvailability : IRdpAvailabilityService
         Targets.Add(ipAddress);
         return Task.FromResult(true);
     }
+    public Task<string?> FindAddressAsync(string hostName, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
 }

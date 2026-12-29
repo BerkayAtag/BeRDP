@@ -3,12 +3,14 @@ using System.DirectoryServices.AccountManagement;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Principal;
+using DirectoryException = System.DirectoryServices.Protocols.DirectoryException;
+using LdapException = System.DirectoryServices.Protocols.LdapException;
 
 namespace BeRdp.Backend.Services;
 
 public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IActiveDirectoryService
 {
-    public Task<ActiveDirectoryDirectoryUser> GetUserBySidAsync(
+    public Task<ActiveDirectoryDirectoryUser?> FindBySidAsync(
         string sid,
         ActiveDirectoryConfiguration configuration,
         CancellationToken cancellationToken)
@@ -18,33 +20,22 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            return Task.FromResult(GetUserBySidWindows(sid, configuration));
+            return Task.FromResult(FindBySidWindows(sid, configuration));
         }
-        catch (Exception ex) when (ex is PrincipalException or COMException)
+        catch (Exception ex) when (IsDirectoryError(ex))
         {
             throw ReportDirectoryError("SID doğrulaması", ex);
         }
     }
 
     [SupportedOSPlatform("windows")]
-    private static ActiveDirectoryDirectoryUser GetUserBySidWindows(string sid, ActiveDirectoryConfiguration configuration)
+    private static ActiveDirectoryDirectoryUser? FindBySidWindows(string sid, ActiveDirectoryConfiguration configuration)
     {
         using var context = CreatePrincipalContext(configuration);
         using var user = UserPrincipal.FindByIdentity(context, IdentityType.Sid, sid);
-        if (user is null || user.Enabled != true || string.IsNullOrWhiteSpace(user.SamAccountName) ||
-            user.Sid is null || !string.Equals(user.Sid.Value, sid, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException("Windows hesabı yapılandırılan AD kapsamında doğrulanamadı.");
-        }
-        return new ActiveDirectoryDirectoryUser
-        {
-            SamAccountName = user.SamAccountName,
-            UserPrincipalName = user.UserPrincipalName,
-            DisplayName = user.DisplayName ?? user.SamAccountName,
-            DistinguishedName = user.DistinguishedName,
-            Sid = user.Sid.Value,
-            DomainName = configuration.DomainName
-        };
+        return user is not null && string.Equals(user.Sid?.Value, sid, StringComparison.Ordinal)
+            ? Describe(user, configuration)
+            : null;
     }
 
     public Task TestConnectionAsync(
@@ -60,33 +51,31 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
             TestConnectionWindows(configuration);
             return Task.CompletedTask;
         }
-        catch (Exception ex) when (ex is PrincipalException or COMException)
+        catch (Exception ex) when (IsDirectoryError(ex))
         {
             throw ReportDirectoryError("bağlantı testi", ex);
         }
     }
 
-    public Task<bool> ValidateCredentialsAsync(
-        string username,
+    public Task<ActiveDirectoryDirectoryUser?> AuthenticateAsync(
+        string identity,
         string password,
         ActiveDirectoryConfiguration configuration,
         CancellationToken cancellationToken)
     {
         if (!OperatingSystem.IsWindows()) throw new InvalidOperationException("Active Directory Windows gerektirir.");
         EnsureAdSearchAvailable(configuration, "Active Directory doğrulaması sadece Windows üzerinde desteklenir.");
-
-        var normalizedUsername = username.Trim();
-        if (string.IsNullOrWhiteSpace(normalizedUsername) || string.IsNullOrWhiteSpace(password))
+        if (string.IsNullOrWhiteSpace(identity) || string.IsNullOrWhiteSpace(password))
         {
-            return Task.FromResult(false);
+            return Task.FromResult<ActiveDirectoryDirectoryUser?>(null);
         }
 
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            return Task.FromResult(ValidateCredentialsWindows(normalizedUsername, password, configuration));
+            return Task.FromResult(AuthenticateWindows(identity.Trim(), password, configuration));
         }
-        catch (Exception ex) when (ex is PrincipalException or COMException)
+        catch (Exception ex) when (IsDirectoryError(ex))
         {
             throw ReportDirectoryError("kimlik doğrulama", ex);
         }
@@ -113,7 +102,7 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
             var users = SearchUsersWindows(normalizedQuery, Math.Clamp(limit, 1, 200), configuration);
             return Task.FromResult<IReadOnlyList<ActiveDirectoryDirectoryUser>>(users);
         }
-        catch (Exception ex) when (ex is PrincipalException or COMException)
+        catch (Exception ex) when (IsDirectoryError(ex))
         {
             throw ReportDirectoryError("kullanıcı araması", ex);
         }
@@ -140,22 +129,21 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
             var groups = SearchGroupsWindows(normalizedQuery, Math.Clamp(limit, 1, 200), configuration);
             return Task.FromResult<IReadOnlyList<ActiveDirectoryDirectoryGroup>>(groups);
         }
-        catch (Exception ex) when (ex is PrincipalException or COMException)
+        catch (Exception ex) when (IsDirectoryError(ex))
         {
             throw ReportDirectoryError("grup araması", ex);
         }
     }
 
     public Task<IReadOnlyList<string>> GetUserGroupNamesAsync(
-        string username,
+        string identity,
         ActiveDirectoryConfiguration configuration,
         CancellationToken cancellationToken)
     {
         if (!OperatingSystem.IsWindows()) throw new InvalidOperationException("Active Directory Windows gerektirir.");
         EnsureAdSearchAvailable(configuration, "Active Directory grup üyeliği sadece Windows üzerinde desteklenir.");
 
-        var normalizedUsername = username.Trim();
-        if (string.IsNullOrWhiteSpace(normalizedUsername))
+        if (string.IsNullOrWhiteSpace(identity))
         {
             return Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>());
         }
@@ -163,10 +151,9 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
         cancellationToken.ThrowIfCancellationRequested();
         try
         {
-            var groupNames = GetUserGroupNamesWindows(normalizedUsername, configuration);
-            return Task.FromResult(groupNames);
+            return Task.FromResult(GetUserGroupNamesWindows(identity.Trim(), configuration));
         }
-        catch (Exception ex) when (ex is PrincipalException or COMException)
+        catch (Exception ex) when (IsDirectoryError(ex))
         {
             throw ReportDirectoryError("grup üyeliği sorgusu", ex);
         }
@@ -219,22 +206,40 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
     }
 
     [SupportedOSPlatform("windows")]
-    private static bool ValidateCredentialsWindows(
-        string normalizedUsername,
+    private static ActiveDirectoryDirectoryUser? AuthenticateWindows(
+        string identity,
         string password,
         ActiveDirectoryConfiguration configuration)
     {
-        using var principalContext = CreatePrincipalContext(configuration);
-        var identifier = LoginIdentifier.Parse(normalizedUsername);
-        if (!identifier.IsUpn && identifier.Domain is not null &&
-            !ActiveDirectoryIdentity.DomainMatches(identifier.Domain, configuration.DomainName))
-            return false;
-        using var directoryUser = ResolveUserPrincipal(principalContext, normalizedUsername);
-        if (directoryUser is null || directoryUser.Enabled != true || string.IsNullOrEmpty(directoryUser.SamAccountName))
-            return false;
-        return principalContext.ValidateCredentials(directoryUser.SamAccountName, password, ContextOptions.Negotiate);
-
+        using var context = CreatePrincipalContext(configuration);
+        using var user = ResolveUserPrincipal(context, identity, configuration.DomainName);
+        if (user is null || Describe(user, configuration) is not { } account) return null;
+        // One signed and sealed bind: domain controllers may refuse unsigned LDAP, and the overload
+        // without options tries twice, which counts a typing mistake as two wrong passwords.
+        const ContextOptions options = ContextOptions.Negotiate | ContextOptions.Signing | ContextOptions.Sealing;
+        return context.ValidateCredentials(account.SamAccountName, password, options) ? account : null;
     }
+
+    /// <summary>Null for an account that may not sign in: disabled, expired or without a usable identity.</summary>
+    [SupportedOSPlatform("windows")]
+    private static ActiveDirectoryDirectoryUser? Describe(UserPrincipal user, ActiveDirectoryConfiguration configuration)
+    {
+        if (!IsUsable(user) || string.IsNullOrWhiteSpace(user.SamAccountName) || user.Sid is null) return null;
+        return new ActiveDirectoryDirectoryUser
+        {
+            SamAccountName = user.SamAccountName,
+            UserPrincipalName = NormalizeNullable(user.UserPrincipalName),
+            DisplayName = NormalizeNullable(user.DisplayName) ?? user.SamAccountName,
+            DistinguishedName = user.DistinguishedName,
+            Sid = user.Sid.Value,
+            DomainName = configuration.DomainName,
+            PasswordLastSetUtc = user.LastPasswordSet
+        };
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static bool IsUsable(UserPrincipal user) =>
+        user.Enabled == true && (user.AccountExpirationDate is not { } expires || expires > DateTime.UtcNow);
 
     [SupportedOSPlatform("windows")]
     private static IReadOnlyList<ActiveDirectoryDirectoryUser> SearchUsersWindows(
@@ -310,16 +315,13 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
         };
 
         directorySearcher.PropertiesToLoad.Add("sAMAccountName");
-        directorySearcher.PropertiesToLoad.Add("cn");
         directorySearcher.PropertiesToLoad.Add("distinguishedName");
 
         var groups = new List<ActiveDirectoryDirectoryGroup>(limit);
         using var results = directorySearcher.FindAll();
         foreach (SearchResult result in results)
         {
-            var samAccountName = ReadPropertyValue(result, "sAMAccountName");
-            var commonName = ReadPropertyValue(result, "cn");
-            var groupName = string.IsNullOrWhiteSpace(samAccountName) ? commonName : samAccountName;
+            var groupName = ReadPropertyValue(result, "sAMAccountName");
             if (string.IsNullOrWhiteSpace(groupName))
             {
                 continue;
@@ -343,12 +345,12 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
 
     [SupportedOSPlatform("windows")]
     private static IReadOnlyList<string> GetUserGroupNamesWindows(
-        string username,
+        string identity,
         ActiveDirectoryConfiguration configuration)
     {
         using var principalContext = CreatePrincipalContext(configuration);
-        using var user = ResolveUserPrincipal(principalContext, username);
-        if (user is null || user.Enabled != true)
+        using var user = ResolveUserPrincipal(principalContext, identity, configuration.DomainName);
+        if (user is null || !IsUsable(user))
         {
             throw new InvalidOperationException("AD kullanıcısı etkin değil veya yapılandırılan OU içinde bulunamadı.");
         }
@@ -358,24 +360,11 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
         foreach (var group in groups)
         {
             using var disposableGroup = group;
-            AddGroupCandidate(groupNames, disposableGroup.SamAccountName);
-            AddGroupCandidate(groupNames, disposableGroup.Name);
-            if (!string.IsNullOrWhiteSpace(disposableGroup.SamAccountName))
-            {
-                var groupDomain = string.Join(".", (disposableGroup.DistinguishedName ?? string.Empty)
-                    .Split(',')
-                    .Where(part => part.TrimStart().StartsWith("DC=", StringComparison.OrdinalIgnoreCase))
-                    .Select(part => part.Trim()[3..]));
-                if (!string.IsNullOrEmpty(groupDomain))
-                {
-                    AddGroupCandidate(groupNames, $"{groupDomain}\\{disposableGroup.SamAccountName}");
-                }
-            }
+            groupNames.UnionWith(ActiveDirectoryGroupNames.For(
+                disposableGroup.SamAccountName, disposableGroup.DistinguishedName, configuration.DomainName));
         }
 
-        return groupNames
-            .Select(x => x.ToLowerInvariant())
-            .ToList();
+        return groupNames.ToList();
     }
 
     [SupportedOSPlatform("windows")]
@@ -407,12 +396,15 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
         return new DirectoryEntry(ldapPath, configuration.BindUsername, configuration.BindPassword, authentication);
     }
 
+    private static bool IsDirectoryError(Exception exception) =>
+        exception is PrincipalException or COMException or DirectoryException;
+
     private InvalidOperationException ReportDirectoryError(string operation, Exception exception)
     {
         logger.LogWarning(exception, "Active Directory {Operation} failed.", operation);
         var hint = exception switch
         {
-            PrincipalServerDownException => "Domain DNS çözümlemesini ve DC/firewall erişimini kontrol edin.",
+            PrincipalServerDownException or LdapException { ErrorCode: 81 } => "Domain DNS çözümlemesini ve DC/firewall erişimini kontrol edin.",
             COMException { HResult: unchecked((int)0x8007052E) } => "Bind hesabının kullanıcı adı veya parolası hatalı.",
             COMException { HResult: unchecked((int)0x80072030) } => "Yazılan LDAP Container / OU bulunamadı.",
             COMException { HResult: unchecked((int)0x8007203A) } => "LDAP sunucusuna erişilemiyor. DNS ve TCP 389 erişimini kontrol edin.",
@@ -436,16 +428,25 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
 
     [SupportedOSPlatform("windows")]
     private static UserPrincipal? ResolveUserPrincipal(
-        PrincipalContext principalContext,
-        string username)
+        PrincipalContext context,
+        string identity,
+        string configuredDomain)
     {
-        var identity = username.Trim();
-        if (identity.Contains('\\'))
+        if (identity.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase))
         {
-            identity = identity[(identity.LastIndexOf('\\') + 1)..];
+            return UserPrincipal.FindByIdentity(context, IdentityType.Sid, identity);
         }
-        return UserPrincipal.FindByIdentity(principalContext,
-            identity.Contains('@') ? IdentityType.UserPrincipalName : IdentityType.SamAccountName, identity);
+
+        var parsed = LoginIdentifier.Parse(identity);
+        if (parsed.IsUpn && UserPrincipal.FindByIdentity(context, IdentityType.UserPrincipalName, identity) is { } byUpn)
+        {
+            return byUpn;
+        }
+
+        // name@domain also works for an account whose UPN is empty or uses another suffix.
+        return parsed.Domain is not null && !ActiveDirectoryIdentity.DomainMatches(parsed.Domain, configuredDomain)
+            ? null
+            : UserPrincipal.FindByIdentity(context, IdentityType.SamAccountName, parsed.AccountName);
     }
 
     [SupportedOSPlatform("windows")]
@@ -473,16 +474,6 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
         }
 
         return null;
-    }
-
-    private static void AddGroupCandidate(ISet<string> groupSet, string? value)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            return;
-        }
-
-        groupSet.Add(value.Trim());
     }
 
     private static string EscapeLdapFilterValue(string value)

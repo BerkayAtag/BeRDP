@@ -30,7 +30,8 @@ public sealed class SessionTokenValidator(AppDbContext dbContext, UserAuthorizat
                 var config = await directoryConfiguration.GetAsync(cancellationToken);
                 if (!string.IsNullOrWhiteSpace(user.DomainName) &&
                     !ActiveDirectoryIdentity.DomainMatches(user.DomainName, config.DomainName)) return false;
-                var groups = await directoryService.GetUserGroupNamesAsync(user.UserPrincipalName ?? user.Username, config, cancellationToken);
+                var groups = await directoryService.GetUserGroupNamesAsync(
+                    user.Sid ?? user.UserPrincipalName ?? user.Username, config, cancellationToken);
                 foreach (var claim in identity.FindAll("ad_group").ToList()) identity.RemoveClaim(claim);
                 foreach (var group in groups.Distinct(StringComparer.OrdinalIgnoreCase))
                     identity.AddClaim(new Claim("ad_group", group.ToLowerInvariant()));

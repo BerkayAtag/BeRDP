@@ -61,6 +61,8 @@ public static class DbInitializer
         AddColumnIfMissing(context, "Users", "IsActiveDirectoryUser", "INTEGER NOT NULL DEFAULT 0");
         AddColumnIfMissing(context, "Users", "DomainName", "TEXT NULL");
         AddColumnIfMissing(context, "Users", "UserPrincipalName", "TEXT NULL");
+        AddColumnIfMissing(context, "Users", "Sid", "TEXT NULL");
+        context.Database.ExecuteSqlRaw("CREATE UNIQUE INDEX IF NOT EXISTS IX_Users_Sid ON Users (Sid);");
         AddColumnIfMissing(context, "Users", "SecurityStamp", "TEXT NOT NULL DEFAULT ''");
         AddColumnIfMissing(context, "Users", "CanAccessAdminConsole", "INTEGER NOT NULL DEFAULT 0");
         AddColumnIfMissing(context, "Users", "ConsoleRole", "INTEGER NOT NULL DEFAULT 0");
