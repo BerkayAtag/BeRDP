@@ -160,10 +160,11 @@ static class DirectorySignInChecks
         var before = await GetAsync(user);
         check(before.Username == "ayse@corp.example" && !string.IsNullOrEmpty(before.PasswordVersion),
             "The desktop client learns its own Windows user name and password version");
+        check(before.Sid == AyseSid, "The desktop client can tell whether the BeRDP user is the one signed in to Windows");
         account.PasswordLastSetUtc = account.PasswordLastSetUtc.AddDays(30);
         check((await GetAsync(user)).PasswordVersion != before.PasswordVersion,
             "A changed domain password changes the version, so an old saved password is not tried again");
-        check(await GetAsync(local) is { Username: null, PasswordVersion: null }, "A local BeRDP account has no Windows identity to offer");
+        check(await GetAsync(local) is { Username: null, PasswordVersion: null, Sid: null }, "A local BeRDP account has no Windows identity to offer");
 
         Task<IActionResult> Verify(string password) => As(user).Verify(new VerifyRdpPasswordRequest { Password = password }, CancellationToken.None);
         check(await Verify("AdPass123!") is NoContentResult, "The client can check a typed Windows password before it opens RDP");

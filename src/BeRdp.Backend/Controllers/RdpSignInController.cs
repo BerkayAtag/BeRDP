@@ -31,15 +31,19 @@ public sealed class RdpSignInController(
     public async Task<ActionResult<RdpSignInResponse>> Get(CancellationToken cancellationToken)
     {
         if (await FindDirectoryUserAsync(cancellationToken) is not { } user) return Ok(new RdpSignInResponse());
-        if (user.Sid is null) return Ok(new RdpSignInResponse { Username = ActiveDirectoryIdentity.RdpUsernameOf(user) });
         try
         {
-            var configuration = await activeDirectoryConfigurationService.GetAsync(cancellationToken);
-            var account = await activeDirectoryService.FindBySidAsync(user.Sid, configuration, cancellationToken);
+            ActiveDirectoryDirectoryUser? account = null;
+            if (user.Sid is not null)
+            {
+                var configuration = await activeDirectoryConfigurationService.GetAsync(cancellationToken);
+                account = await activeDirectoryService.FindBySidAsync(user.Sid, configuration, cancellationToken);
+            }
             return Ok(new RdpSignInResponse
             {
                 Username = ActiveDirectoryIdentity.RdpUsernameOf(user),
-                PasswordVersion = account?.PasswordLastSetUtc?.Ticks.ToString(CultureInfo.InvariantCulture)
+                PasswordVersion = account?.PasswordLastSetUtc?.Ticks.ToString(CultureInfo.InvariantCulture),
+                Sid = user.Sid
             });
         }
         catch (InvalidOperationException ex)

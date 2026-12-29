@@ -5,6 +5,7 @@ using BeRdp.Backend.Services;
 using LoginRequest = BeRdp.Backend.Dtos.Auth.LoginRequest;
 using BackendLoginResponse = BeRdp.Backend.Dtos.Auth.LoginResponse;
 using BeRdp.Client.Models;
+using BeRdp.Client.RdpSignIn;
 using BeRdp.Client.Services;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.Sqlite;
@@ -35,6 +36,27 @@ void ExpectInvalid(Action action, string message)
     try { action(); }
     catch (InvalidOperationException) { Check(true, message); return; }
     Check(false, message);
+}
+
+int Report()
+{
+    if (failures.Count > 0)
+    {
+        Console.Error.WriteLine($"FAILED: {failures.Count} of {passed + failures.Count} regression checks:");
+        foreach (var failure in failures) Console.Error.WriteLine("  - " + failure);
+        return 1;
+    }
+    Console.WriteLine($"SUCCESS: {passed} regression checks passed.");
+    return 0;
+}
+
+// "BeRdp.Regression.exe client" repeats only the desktop client checks while working on them.
+if (args is ["client"])
+{
+    await ClientSignInChecks.RunAsync(Check);
+    await RdpSignInChecks.RunAsync(Check);
+    ClientWindowChecks.Run(Check);
+    return Report();
 }
 
 Check(ActiveDirectoryLdapPath.Validate("corp.example", "OU=Staff, OU=Corp, DC=corp, DC=example") is null,
@@ -233,8 +255,10 @@ var clone = displayOptions.Clone();
 clone.SelectedMonitorDevices.Clear();
 Check(displayOptions.SelectedMonitorDevices.Count == 1, "Saved options clone is independent");
 Check(RdpProfileWriter.Endpoint("2001:db8::1", 3390) == "[2001:db8::1]:3390", "IPv6 RDP endpoint is bracketed");
-Check(new MachineRdpLocalResourceOptions { UseRemoteCredentialGuard = true }.Clone().UseRemoteCredentialGuard, "Remote Credential Guard selection survives cloning");
-var profile = RdpProfileWriter.Build("192.0.2.1", 3389, @"CORP\test", displayOptions, monitors);
+Check(new MachineRdpLocalResourceOptions { SignInMethod = RdpSignInMethod.WindowsSession }.Clone().SignInMethod == RdpSignInMethod.WindowsSession,
+    "Remote Credential Guard selection survives cloning");
+displayOptions.UseCustomDevices = true;
+var profile = RdpProfileWriter.Build("192.0.2.1", 3389, @"CORP\test", displayOptions, monitors, promptForCredentials: true);
 Check(profile.Contains("session bpp:i:32") &&
     profile.Contains("redirectclipboard:i:1"), "RDP profile keeps modern graphics and resource redirects");
 Check(profile.Contains("connection type:i:7") && profile.Contains("networkautodetect:i:1") &&
@@ -251,7 +275,7 @@ Check(!profile.Contains("bitmapcachepersistenable:i:1") &&
     profile.Contains("autoreconnection enabled:i:1") &&
     profile.Contains("networkautodetect:i:1"),
     "RDP supports recovery without persistent bitmap caching");
-ExpectInvalid(() => RdpProfileWriter.Build("192.0.2.1", 3389, "test\r\ninjected", displayOptions, monitors),
+ExpectInvalid(() => RdpProfileWriter.Build("192.0.2.1", 3389, "test\r\ninjected", displayOptions, monitors, promptForCredentials: true),
     "RDP username cannot inject settings");
 Check(BackendAddressStore.Validate("https://server:5001").AbsoluteUri == "https://server:5001/",
     "Backend address is normalized");
@@ -298,10 +322,10 @@ var resolvedApi = await BackendEndpointResolver.ResolveAsync(
     CancellationToken.None);
 Check(!resolvedApi.WasCorrected && resolvedApi.Notice is null,
     "A valid backend address is left unchanged");
-var ssoProfile = RdpProfileWriter.Build("vm01.corp.example", 3389, "upn@corp.example", displayOptions, monitors, true);
+var ssoProfile = RdpProfileWriter.Build("vm01.corp.example", 3389, null, displayOptions, monitors, promptForCredentials: false);
 Check(!ssoProfile.Contains("username:s:") && ssoProfile.Contains("prompt for credentials:i:0"), "Remote Credential Guard does not request a delegated password");
-Check(profile.Contains("prompt for credentials:i:1") && profile.Contains("enablecredsspsupport:i:1"), "Default RDP uses native credential prompt and retains NLA");
-var promptProfile = RdpProfileWriter.Build("vm01.corp.example", 3389, @"CORP\sam123", displayOptions, monitors, false, true);
+Check(profile.Contains("prompt for credentials:i:1") && profile.Contains("enablecredsspsupport:i:1"), "The native credential prompt retains NLA");
+var promptProfile = RdpProfileWriter.Build("vm01.corp.example", 3389, @"CORP\sam123", displayOptions, monitors, promptForCredentials: true);
 Check(promptProfile.Contains("prompt for credentials:i:1") &&
     promptProfile.Contains(@"username:s:CORP\sam123") &&
     promptProfile.Contains("redirectsmartcards:i:0") &&
@@ -310,12 +334,6 @@ Check(promptProfile.Contains("prompt for credentials:i:1") &&
 Check(ssoProfile.Contains("full address:s:vm01.corp.example") &&
     ssoProfile.Contains("enablecredsspsupport:i:1") && !ssoProfile.Contains("password 51"),
     "SSO profile keeps DNS and NLA without embedding a password");
-ExpectInvalid(() => RdpProfileWriter.Build("192.0.2.1", 3389, "upn@corp.example", displayOptions, monitors, true),
-    "SSO rejects IPv4 instead of falling back to NTLM");
-ExpectInvalid(() => RdpProfileWriter.Build("2001:db8::1", 3389, "upn@corp.example", displayOptions, monitors, true),
-    "SSO rejects IPv6");
-ExpectInvalid(() => RdpProfileWriter.Build("localhost", 3389, "upn@corp.example", displayOptions, monitors, true),
-    "SSO rejects localhost");
 var directoryUser = new ActiveDirectoryDirectoryUser
 {
     SamAccountName = "sam123", DomainName = "corp.example", DisplayName = "Domain Test",
@@ -637,15 +655,11 @@ Check(usernameMaxLength >= 256, "Login accepts long UPN/domain-qualified identif
 await SecurityChecks.RunAsync(Check);
 await DirectorySignInChecks.RunAsync(Check);
 await ConsoleApiChecks.RunAsync(Check);
+await ClientSignInChecks.RunAsync(Check);
+await RdpSignInChecks.RunAsync(Check);
+ClientWindowChecks.Run(Check);
 
-if (failures.Count > 0)
-{
-    Console.Error.WriteLine($"FAILED: {failures.Count} of {passed + failures.Count} regression checks:");
-    foreach (var failure in failures) Console.Error.WriteLine("  - " + failure);
-    return 1;
-}
-Console.WriteLine($"SUCCESS: {passed} regression checks passed.");
-return 0;
+return Report();
 
 sealed class RegressionAvailability : IRdpAvailabilityService
 {

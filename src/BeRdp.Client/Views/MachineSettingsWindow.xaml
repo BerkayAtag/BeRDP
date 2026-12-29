@@ -1,0 +1,87 @@
+<Window x:Class="BeRdp.Client.Views.MachineSettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Makine ayarları"
+        Width="640"
+        Height="700"
+        MinWidth="560"
+        MinHeight="520"
+        WindowStartupLocation="CenterOwner"
+        Background="{DynamicResource Brush.Theme.Background}"
+        Foreground="{DynamicResource Brush.Theme.TextPrimary}">
+  <DockPanel Margin="24,20,24,22">
+    <TextBlock x:Name="MachineTitleText" DockPanel.Dock="Top" Margin="0,0,0,14" FontSize="19" FontWeight="Bold" TextTrimming="CharacterEllipsis" />
+
+    <StackPanel DockPanel.Dock="Bottom" Margin="0,16,0,0" Orientation="Horizontal" HorizontalAlignment="Right">
+      <Button MinWidth="96" Margin="0,0,8,0" IsCancel="True" Style="{StaticResource SecondaryButton}" Content="Vazgeç" />
+      <Button MinWidth="120" IsDefault="True" Style="{StaticResource PrimaryButton}" Click="SaveButton_OnClick" Content="Kaydet" />
+    </StackPanel>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+      <StackPanel Margin="0,0,6,0">
+        <Border Style="{StaticResource Card}">
+          <StackPanel>
+            <TextBlock FontSize="15" FontWeight="Bold" Text="Giriş" />
+            <RadioButton x:Name="AutomaticButton" Margin="0,14,0,0" GroupName="SignIn" Content="Otomatik (önerilen)" />
+            <TextBlock Margin="24,3,0,0" Style="{StaticResource Explanation}"
+                       Text="Kurumunuz izin veriyorsa Windows oturumunuzla, değilse kayıtlı parolanızla girer." />
+            <DockPanel Margin="24,8,0,0">
+              <Button x:Name="ForgetAccountButton" DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center"
+                      Style="{StaticResource LinkButton}" Click="ForgetAccountButton_OnClick" Content="Parolayı sil" />
+              <Button x:Name="ChangeAccountButton" DockPanel.Dock="Right" Margin="12,0,0,0" VerticalAlignment="Center"
+                      Style="{StaticResource LinkButton}" Click="ChangeAccountButton_OnClick" Content="Başka hesap gir" />
+              <TextBlock x:Name="SavedAccountText" VerticalAlignment="Center" FontSize="12.5" TextWrapping="Wrap" />
+            </DockPanel>
+            <RadioButton x:Name="WindowsSessionButton" Margin="0,16,0,0" GroupName="SignIn" Content="Parola göndermeden, Windows oturumumla" />
+            <TextBlock Margin="24,3,0,0" Style="{StaticResource Explanation}"
+                       Text="Makinede Remote Credential Guard açık olmalıdır; bunu BT yöneticiniz ayarlar." />
+            <RadioButton x:Name="AlwaysAskButton" Margin="0,16,0,0" GroupName="SignIn" Content="Her seferinde Windows sorsun" />
+          </StackPanel>
+        </Border>
+
+        <Border Margin="0,12,0,0" Style="{StaticResource Card}">
+          <StackPanel>
+            <TextBlock FontSize="15" FontWeight="Bold" Text="Ekran" />
+            <StackPanel x:Name="MonitorsPanel">
+              <CheckBox x:Name="UseAllMonitorsCheckBox" Margin="0,14,0,0" Content="Tüm ekranlarımı kullan"
+                        Checked="DisplaySelection_OnChanged" Unchecked="DisplaySelection_OnChanged" />
+              <TextBlock Margin="0,12,0,6" Style="{StaticResource Explanation}" Text="Ya da kullanılacak ekranlara tıklayın:" />
+              <Border Padding="4" CornerRadius="8" BorderThickness="1"
+                      Background="{DynamicResource Brush.Theme.SurfaceAlt}" BorderBrush="{DynamicResource Brush.Theme.Border}">
+                <Canvas x:Name="MonitorLayoutCanvas" Height="140" ClipToBounds="True" Background="Transparent" />
+              </Border>
+            </StackPanel>
+            <CheckBox x:Name="CustomResolutionCheckBox" Margin="0,14,0,0" Content="Pencerede aç (tek ekran)"
+                      Checked="DisplaySelection_OnChanged" Unchecked="DisplaySelection_OnChanged" />
+            <StackPanel x:Name="ResolutionPanel" Margin="24,8,0,0" Orientation="Horizontal">
+              <TextBox x:Name="DesktopWidthTextBox" Width="90" AutomationProperties.Name="Genişlik (piksel)" />
+              <TextBlock Margin="10,0" VerticalAlignment="Center" Foreground="{DynamicResource Brush.Theme.TextSecondary}" Text="x" />
+              <TextBox x:Name="DesktopHeightTextBox" Width="90" AutomationProperties.Name="Yükseklik (piksel)" />
+            </StackPanel>
+            <TextBlock x:Name="DisplayValidationText" Margin="0,10,0,0" Visibility="Collapsed" Style="{StaticResource Explanation}" />
+          </StackPanel>
+        </Border>
+
+        <Border Margin="0,12,0,0" Style="{StaticResource Card}">
+          <StackPanel>
+            <TextBlock FontSize="15" FontWeight="Bold" Text="Aygıtlar" />
+            <RadioButton x:Name="WindowsDevicesButton" Margin="0,14,0,0" GroupName="Devices" Content="Windows'un Uzak Masaüstü ayarları (önerilen)" />
+            <RadioButton x:Name="CustomDevicesButton" Margin="0,12,0,0" GroupName="Devices" Content="Kendim seçeyim" />
+            <StackPanel Margin="24,3,0,0">
+              <TextBlock Style="{StaticResource Explanation}"
+                         Text="Windows, aygıt seçilen bağlantılarda her seferinde güvenlik onayı ister." />
+              <StackPanel x:Name="DevicesPanel">
+                <CheckBox x:Name="ClipboardCheckBox" Margin="0,10,0,0" Content="Pano (kopyala ve yapıştır)" />
+                <CheckBox x:Name="PrintersCheckBox" Margin="0,8,0,0" Content="Yazıcılar" />
+                <CheckBox x:Name="SmartCardsCheckBox" Margin="0,8,0,0" Content="Akıllı kartlar" />
+                <CheckBox x:Name="DrivesCheckBox" Margin="0,8,0,0" Content="Diskler" />
+                <CheckBox x:Name="ComPortsCheckBox" Margin="0,8,0,0" Content="Seri (COM) portlar" />
+                <CheckBox x:Name="PnPDevicesCheckBox" Margin="0,8,0,0" Content="Tak-çalıştır aygıtlar" />
+              </StackPanel>
+            </StackPanel>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

@@ -16,6 +16,21 @@ public class MachineCardViewModel : INotifyPropertyChanged
     public string EndpointText => $"{RdpHostName ?? IpAddress}:{RdpPort}";
     public string StatusText => IsOnline ? "Erişilebilir" : "Erişilemiyor";
 
+    /// <summary>True from the click until Remote Desktop opens.</summary>
+    public bool IsConnecting
+    {
+        get;
+        set
+        {
+            field = value;
+            OnPropertyChanged(nameof(CanConnect));
+            OnPropertyChanged(nameof(ConnectText));
+        }
+    }
+
+    public bool CanConnect => !IsConnecting;
+    public string ConnectText => IsConnecting ? "Bağlanıyor…" : "Bağlan";
+
     public Brush StatusBackground => IsOnline
         ? (Brush)System.Windows.Application.Current.Resources["Brush.Theme.BadgeOnlineBackground"]
         : (Brush)System.Windows.Application.Current.Resources["Brush.Theme.BadgeOfflineBackground"];
@@ -32,8 +47,12 @@ public class MachineCardViewModel : INotifyPropertyChanged
         RdpHostName = machine.RdpHostName;
         RdpPort = machine.RdpPort;
         IsOnline = machine.IsOnline;
-
     }
+
+    public bool Matches(string filter) =>
+        Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+        IpAddress.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+        RdpHostName?.Contains(filter, StringComparison.OrdinalIgnoreCase) == true;
 
     public void RefreshTheme()
     {
