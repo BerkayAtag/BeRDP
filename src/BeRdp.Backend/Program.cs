@@ -28,6 +28,8 @@ builder.WebHost.ConfigureKestrel(options =>
     options.AddServerHeader = false;
     // The largest valid request is a bulk assignment of a few hundred kilobytes.
     options.Limits.MaxRequestBodySize = 1024 * 1024;
+    // A Kerberos ticket names every group of the user: up to 48,000 bytes, or 64,000 characters as text.
+    options.Limits.MaxRequestHeadersTotalSize = 80 * 1024;
 });
 
 var origins = ClientOrigins.Split(builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? []);

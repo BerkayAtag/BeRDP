@@ -52,6 +52,11 @@ static class DirectorySignInChecks
         check(await world.Login("yonetici", "AdPass123!") is OkObjectResult { Value: LoginResponse { IsAdmin: true, CanAccessAdminConsole: true } } &&
               world.Database.Users.Single(x => x.Username.EndsWith("yonetici")) is { IsAdmin: false, CanAccessAdminConsole: false },
             "Administrator rights come from the group and are not copied to the account");
+
+        string[] groups = [.. Enumerable.Range(1, 300).SelectMany(i => new[] { $@"corp.example\proje-klasoru-{i}", $"proje-klasoru-{i}" }), @"corp.example\vdi"];
+        world.Directory.Add("deniz", "S-1-5-21-1-1-1-1004", "deniz@corp.example", groups);
+        check(await world.Login("deniz", "AdPass123!") is OkObjectResult { Value: LoginResponse { Token.Length: < 2000 } },
+            "A session stays small enough for every proxy, even for someone in hundreds of groups");
     }
 
     private static async Task IdentityAsync(Action<bool, string> check)

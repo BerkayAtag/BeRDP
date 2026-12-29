@@ -52,6 +52,10 @@ async function securityChecks(token) {
   const refused = await api('/login/windows', null, 'POST', {}, { Authorization: ntlm });
   check(refused.status === 401 && refused.body?.code === 'kerberos_required' && !refused.headers.get('www-authenticate'),
     'Windows SSO refuses NTLM without starting a handshake');
+  // Windows allows tickets of 48,000 bytes; they grow with the number of groups.
+  const largeTicket = 'Negotiate ' + Buffer.alloc(48000, 1).toString('base64');
+  check((await api('/login/windows', null, 'POST', {}, { Authorization: largeTicket })).body?.code === 'sso_disabled',
+    'A Windows ticket is never refused for its size, however many groups someone has');
   check((await api('/login/options')).body?.windowsSso === false, 'The login screen learns that Windows SSO is off on this server');
   const negotiate = '/hubs/assignments/negotiate?negotiateVersion=1';
   check((await api(negotiate + '&access_token=' + token, null, 'POST')).status === 401 && (await api(negotiate, token, 'POST')).status === 200,

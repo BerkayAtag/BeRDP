@@ -177,7 +177,7 @@ public class AuthController(
         user.LastLoginAtUtc = DateTime.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        var token = jwtTokenService.GenerateToken(user, effectiveIsAdmin, adGroupNames);
+        var token = jwtTokenService.GenerateToken(user, effectiveIsAdmin);
         var console = UserAuthorizationService.EffectiveConsoleAccess(user, effectiveIsAdmin);
         return new LoginResponse
         {
