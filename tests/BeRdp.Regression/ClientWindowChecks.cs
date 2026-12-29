@@ -14,23 +14,25 @@ static class ClientWindowChecks
 {
     private const string Machine = """{"id":"0b8f6a52-7c1f-4a7e-9d0b-6d1f3a5c2e11","name":"Muhasebe","ipAddress":"192.0.2.7","rdpHostName":"vm07.corp.example","rdpPort":3389,"isOnline":true}""";
 
-    public static void Run(Action<bool, string> check)
+    public static void Run(Action<bool, string> check) => InApplication(async app =>
+    {
+        ThemeManager.ApplyTheme(AppTheme.Light, persist: false);
+        await ConnectAsync(app, check);
+        await SettingsAsync(app, check);
+        await ExpiredSessionAsync(app, check);
+    }, error => check(false, error));
+
+    public static void InApplication(Func<Application, Task> use, Action<string> failed)
     {
         var thread = new Thread(() =>
         {
             var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
             app.Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri("pack://application:,,,/BeRdp.Client;component/Themes/Controls.xaml") });
-            app.DispatcherUnhandledException += (_, e) => { check(false, "A window of the desktop client failed: " + e.Exception); e.Handled = true; };
+            app.DispatcherUnhandledException += (_, e) => { failed("A window of the desktop client failed: " + e.Exception); e.Handled = true; };
             app.Startup += async (_, _) =>
             {
-                try
-                {
-                    ThemeManager.ApplyTheme(AppTheme.Light, persist: false);
-                    await ConnectAsync(app, check);
-                    await SettingsAsync(app, check);
-                    await ExpiredSessionAsync(app, check);
-                }
-                catch (Exception ex) { check(false, "The windows of the desktop client: " + ex); }
+                try { await use(app); }
+                catch (Exception ex) { failed("The windows of the desktop client: " + ex); }
                 finally { app.Shutdown(); }
             };
             app.Run();
@@ -38,7 +40,7 @@ static class ClientWindowChecks
         thread.SetApartmentState(ApartmentState.STA);
         thread.IsBackground = true;
         thread.Start();
-        if (!thread.Join(TimeSpan.FromSeconds(60))) check(false, "The windows of the desktop client did not finish within a minute");
+        if (!thread.Join(TimeSpan.FromSeconds(60))) failed("The windows of the desktop client did not finish within a minute");
     }
 
     private static async Task ConnectAsync(Application app, Action<bool, string> check)
@@ -130,7 +132,7 @@ static class ClientWindowChecks
         }
     }
 
-    private static async Task Until(Func<bool> condition)
+    public static async Task Until(Func<bool> condition)
     {
         for (var i = 0; i < 500; i++)
         {

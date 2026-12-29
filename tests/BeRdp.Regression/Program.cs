@@ -59,6 +59,9 @@ if (args is ["client"])
     return Report();
 }
 
+// "BeRdp.Regression.exe pictures docs/ui" draws the desktop client for the landing page.
+if (args is ["pictures", var folder]) return ClientPictures.Draw(folder);
+
 Check(ActiveDirectoryLdapPath.Validate("corp.example", "OU=Staff, OU=Corp, DC=corp, DC=example") is null,
     "CORP OU accepts spaces after separators");
 Check(ActiveDirectoryLdapPath.Validate("corp.example", @"OU=Team\, A,OU=Corp,DC=corp,DC=example") is null,
