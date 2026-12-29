@@ -8,6 +8,18 @@ updates:
       - /src/BeRdp.ServiceSetup
     schedule:
       interval: weekly
+    groups:
+      # These packages are serviced together with the runtime; one pull request keeps them in step.
+      dotnet:
+        patterns:
+          - "Microsoft.*"
+          - "System.*"
+    ignore:
+      # BeRDP ships on the .NET 10 LTS runtime. A new major version is a planned migration.
+      - dependency-name: "Microsoft.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "System.*"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:

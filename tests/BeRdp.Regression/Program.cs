@@ -24,17 +24,17 @@ using BeRdp.Backend.Hubs;
 using BeRdp.Backend.Models;
 
 var passed = 0;
+var failures = new List<string>();
 void Check(bool condition, string message)
 {
-    if (!condition) { throw new InvalidOperationException(message); }
-    passed++;
-    Console.WriteLine($"PASS {message}");
+    if (condition) passed++; else failures.Add(message);
+    Console.WriteLine($"{(condition ? "PASS" : "FAIL")} {message}");
 }
 void ExpectInvalid(Action action, string message)
 {
     try { action(); }
     catch (InvalidOperationException) { Check(true, message); return; }
-    throw new InvalidOperationException("Expected rejection: " + message);
+    Check(false, message);
 }
 
 Check(ActiveDirectoryLdapPath.Validate("corp.example", "OU=Staff, OU=Corp, DC=corp, DC=example") is null,
@@ -622,7 +622,16 @@ var usernameMaxLength = typeof(LoginRequest).GetProperty(nameof(LoginRequest.Use
     .Single().Length;
 Check(usernameMaxLength >= 256, "Login accepts long UPN/domain-qualified identifiers");
 
+await SecurityChecks.RunAsync(Check);
+
+if (failures.Count > 0)
+{
+    Console.Error.WriteLine($"FAILED: {failures.Count} of {passed + failures.Count} regression checks:");
+    foreach (var failure in failures) Console.Error.WriteLine("  - " + failure);
+    return 1;
+}
 Console.WriteLine($"SUCCESS: {passed} regression checks passed.");
+return 0;
 
 sealed class RegressionDirectoryService : IActiveDirectoryService
 {

@@ -18,6 +18,23 @@ $installerOutput = Join-Path $distRoot "installers"
 $stagingRoot = Join-Path $distRoot "staging"
 $stagingInstallers = Join-Path $stagingRoot "installers"
 $buildStartedAt = Get-Date
+# Self-contained installers carry the .NET runtime, so an old SDK would ship its known vulnerabilities.
+$minimumRuntimeVersion = [version]"10.0.16"
+
+function Assert-PatchedRuntime {
+    param([string]$RuntimeConfigPath)
+    $config = Get-Content -LiteralPath $RuntimeConfigPath -Raw -ErrorAction Stop | ConvertFrom-Json
+    if ($null -eq $config.runtimeOptions.PSObject.Properties["includedFrameworks"]) {
+        throw "Published application does not embed a .NET runtime: $RuntimeConfigPath"
+    }
+    $frameworks = @($config.runtimeOptions.includedFrameworks)
+    foreach ($framework in $frameworks) {
+        if ([version]$framework.version -lt $minimumRuntimeVersion) {
+            throw "$($framework.name) $($framework.version) is older than the patched runtime $minimumRuntimeVersion. Install the current .NET 10 SDK and retry."
+        }
+    }
+    Write-Host "[RUNTIME] $(Split-Path -Leaf $RuntimeConfigPath): $(($frameworks | ForEach-Object { "$($_.name) $($_.version)" }) -join ', ')"
+}
 
 function Invoke-CheckedCommand {
     param([string]$Executable, [string[]]$Arguments)
@@ -139,6 +156,10 @@ foreach ($project in $projects) {
     $path = Join-Path (Join-Path $selectedPublishRoot $project.Name) $project.Exe
     if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -le 0) {
         throw "Published executable missing or empty: $path"
+    }
+    # The service helper is a single file; it is published by the same SDK as the other three.
+    if ($project.Name -ne "service-setup") {
+        Assert-PatchedRuntime ([IO.Path]::ChangeExtension($path, ".runtimeconfig.json"))
     }
     $unsafeFiles = Get-ChildItem -LiteralPath (Join-Path $selectedPublishRoot $project.Name) -Recurse -File |
         Where-Object { $_.Name -match '(?i)(\.db(-wal|-shm)?$|\.pfx$|\.p12$|\.log$|\.bak$|DemoFixture|BeRdp\.Regression)' -or $_.FullName -match '[\\/]DataProtectionKeys[\\/]' }
