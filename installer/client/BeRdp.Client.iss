@@ -1,5 +1,5 @@
 ﻿#define AppName "BeRDP Client"
-#define AppVersion "1.8.0"
+#define AppVersion "1.9.0"
 #define AppPublisher "Berkay Atağ"
 
 #ifndef RepoRoot
@@ -69,7 +69,10 @@ Name: "{autodesktop}\BeRDP Client"; Filename: "{app}\BeRdp.Client.exe"; IconFile
 
 [Registry]
 Root: HKLM; Subkey: "SOFTWARE\BeRDP\Client"; ValueType: string; ValueName: "BackendBaseUrl"; ValueData: "{code:ClientBackendUrl}"; Flags: uninsdeletevalue
-Root: HKLM; Subkey: "SOFTWARE\BeRDP\Client"; ValueType: dword; ValueName: "UseWindowsSso"; ValueData: "{code:ClientSsoFlag}"; Flags: uninsdeletevalue
+; Without a WindowsSso value the client decides by itself. The old value of 1.8.0 always said "off".
+Root: HKLM; Subkey: "SOFTWARE\BeRDP\Client"; ValueType: none; ValueName: "UseWindowsSso"; Flags: deletevalue
+Root: HKLM; Subkey: "SOFTWARE\BeRDP\Client"; ValueType: none; ValueName: "WindowsSso"; Flags: deletevalue; Check: SsoIsAutomatic
+Root: HKLM; Subkey: "SOFTWARE\BeRDP\Client"; ValueType: string; ValueName: "WindowsSso"; ValueData: "{code:ClientSso}"; Flags: uninsdeletevalue; Check: not SsoIsAutomatic
 ; Windows RDP consent and enterprise client policies are preserved.
 ; Host graphics, transport, authentication and firewall are managed by Windows/GPO.
 
@@ -82,7 +85,8 @@ Filename: "{app}\BeRdp.Client.exe"; Description: "BeRDP Client'ı başlat"; Flag
 var
   BackendUrlPage: TInputQueryWizardPage;
   DeploymentUrl: String;
-  DeploymentSso: Boolean;
+  // 'On', 'Off' or empty: signed in automatically where Windows can do it.
+  DeploymentSso: String;
 
 function ValidateBackendUrl(const Url: String; Sso: Boolean): String;
 var
@@ -172,18 +176,18 @@ end;
 procedure InitializeWizard();
 var
   SsoParameter, UrlParameter: String;
-  ExistingSso: Cardinal;
 begin
-  DeploymentSso := False;
-  if RegQueryDWordValue(HKLM, 'SOFTWARE\BeRDP\Client', 'UseWindowsSso', ExistingSso) then
-    DeploymentSso := ExistingSso = 1;
-  SsoParameter := ExpandConstant('{param:SSO|}');
-  if SsoParameter <> '' then
-  begin
-    if (SsoParameter <> '0') and (SsoParameter <> '1') then
-      RaiseException('SSO parametresi 0 veya 1 olmalıdır.');
-    DeploymentSso := SsoParameter = '1';
-  end;
+  DeploymentSso := '';
+  RegQueryStringValue(HKLM, 'SOFTWARE\BeRDP\Client', 'WindowsSso', DeploymentSso);
+  SsoParameter := Lowercase(ExpandConstant('{param:SSO|}'));
+  if SsoParameter = '1' then
+    DeploymentSso := 'On'
+  else if SsoParameter = '0' then
+    DeploymentSso := 'Off'
+  else if SsoParameter = 'auto' then
+    DeploymentSso := ''
+  else if SsoParameter <> '' then
+    RaiseException('SSO parametresi 0, 1 veya auto olmalıdır.');
   DeploymentUrl := '';
   RegQueryStringValue(HKLM, 'SOFTWARE\BeRDP\Client', 'BackendBaseUrl', DeploymentUrl);
   UrlParameter := ExpandConstant('{param:BACKENDURL|}');
@@ -208,7 +212,7 @@ begin
   if BackendUrlPage.Values[0] = '' then
     ValidationError := 'Sunucu adresi zorunludur.'
   else
-    ValidationError := ValidateBackendUrl(BackendUrlPage.Values[0], DeploymentSso);
+    ValidationError := ValidateBackendUrl(BackendUrlPage.Values[0], DeploymentSso = 'On');
   if ValidationError <> '' then
   begin
     MsgBox(ValidationError, mbError, MB_OK);
@@ -233,7 +237,7 @@ begin
     Log('ERROR: ' + Result);
     exit;
   end;
-  Result := ValidateBackendUrl(DeploymentUrl, DeploymentSso);
+  Result := ValidateBackendUrl(DeploymentUrl, DeploymentSso = 'On');
   if Result <> '' then
     Log('ERROR: ' + Result);
 end;
@@ -243,9 +247,14 @@ begin
   Result := DeploymentUrl;
 end;
 
-function ClientSsoFlag(Param: String): String;
+function ClientSso(Param: String): String;
 begin
-  if DeploymentSso then Result := '1' else Result := '0';
+  Result := DeploymentSso;
+end;
+
+function SsoIsAutomatic: Boolean;
+begin
+  Result := DeploymentSso = '';
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
