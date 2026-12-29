@@ -7,7 +7,7 @@ public class AppConfiguration
 {
     public string BackendBaseUrl { get; init; } = "http://localhost:5001";
     public int PollingSeconds { get; init; } = 30;
-    public bool UseWindowsSso { get; init; }
+    public WindowsSsoMode WindowsSso { get; init; }
 
     public static AppConfiguration Load()
     {
@@ -15,45 +15,39 @@ public class AppConfiguration
             .SetBasePath(AppContext.BaseDirectory)
             .AddJsonFile("appsettings.json", optional: false, reloadOnChange: false)
             .Build();
+        using var installed = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\BeRDP\Client");
+        return Read(configuration.GetSection("Client"), name => installed?.GetValue(name));
+    }
 
-        var section = configuration.GetSection("Client");
-        var pollingSeconds = int.TryParse(section["PollingSeconds"], out var value) ? Math.Clamp(value, 5, 300) : 30;
+    /// <summary>Values that the installer wrote win over the settings file.</summary>
+    public static AppConfiguration Read(IConfigurationSection file, Func<string, object?> installed)
+    {
+        string? Setting(string name) => installed(name) switch
+        {
+            null => file[name],
+            string value => value,
+            _ => throw new InvalidOperationException($"Kurulumdaki {name} ayarı geçersiz; Client Setup ile yeniden yapılandırın.")
+        };
 
-        using var deployment = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\BeRDP\Client");
-        var managedValue = deployment?.GetValue("BackendBaseUrl");
-        if (managedValue is not null && managedValue is not string)
+        var address = BackendAddressStore.Validate(Setting("BackendBaseUrl") ?? "http://localhost:5001");
+        // UseWindowsSso is ignored: release 1.8.0 wrote it as 0 when nobody had chosen anything.
+        var sso = Setting("WindowsSso")?.Trim().ToLowerInvariant() switch
         {
-            throw new InvalidOperationException("Kurulumun sunucu adresi geçersiz; Client Setup ile yeniden yapılandırın.");
-        }
-        var backendUrl = managedValue is string managedUrl
-            ? managedUrl
-            : section["BackendBaseUrl"] ?? "http://localhost:5001";
-        var ssoValue = deployment?.GetValue("UseWindowsSso");
-        if (ssoValue is not null && (ssoValue is not int flag || flag is < 0 or > 1))
+            null or "" or "auto" => WindowsSsoMode.Auto,
+            "on" => WindowsSsoMode.On,
+            "off" => WindowsSsoMode.Off,
+            _ => throw new InvalidOperationException("WindowsSso ayarı Auto, On veya Off olmalıdır.")
+        };
+        if (sso == WindowsSsoMode.On && !Services.WindowsSso.HasKerberosName(address))
         {
-            throw new InvalidOperationException("Kurulumun SSO ayarı geçersiz; Client Setup ile yeniden yapılandırın.");
-        }
-        var useWindowsSso = false;
-        if (ssoValue is int enabled)
-        {
-            useWindowsSso = enabled == 1;
-        }
-        else if (section["UseWindowsSso"] is string configuredSso &&
-                 !bool.TryParse(configuredSso, out useWindowsSso))
-        {
-            throw new InvalidOperationException("UseWindowsSso ayarı true veya false olmalıdır.");
-        }
-        var address = BackendAddressStore.Validate(backendUrl);
-        if (useWindowsSso && (address.HostNameType != UriHostNameType.Dns || address.IsLoopback || !address.Host.Contains('.')))
-        {
-            throw new InvalidOperationException("SSO için sunucunun domain DNS adını kullanın; IP/localhost kullanılamaz.");
+            throw new InvalidOperationException("Windows hesabıyla giriş için sunucunun tam DNS adını kullanın; IP adresi veya localhost kullanılamaz.");
         }
 
         return new AppConfiguration
         {
             BackendBaseUrl = address.AbsoluteUri.TrimEnd('/'),
-            PollingSeconds = pollingSeconds,
-            UseWindowsSso = useWindowsSso
+            PollingSeconds = int.TryParse(file["PollingSeconds"], out var seconds) ? Math.Clamp(seconds, 5, 300) : 30,
+            WindowsSso = sso
         };
     }
 }

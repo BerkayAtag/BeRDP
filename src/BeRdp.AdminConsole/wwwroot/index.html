@@ -3,483 +3,251 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="referrer" content="no-referrer" />
-  <title>BeRDP | Dijital Çalışma Alanı</title>
+  <title>BeRDP Yönetim</title>
   <link rel="icon" type="image/png" href="/img/berdp-logo.png" />
   <link rel="stylesheet" href="/css/site.css" />
   <script src="/js/theme.js"></script>
 </head>
 <body>
-  <main class="app-root">
-    <section id="loginView" class="login-shell">
-      <section class="panel login-panel">
-        <div class="login-brand">
-          <img src="/img/berdp-logo.png" alt="" width="44" height="44" />
-          <span class="brand-label">BeRDP · DİJİTAL ÇALIŞMA ALANI</span>
-          <button type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="Karanlık temaya geç" title="Karanlık temaya geç">
-            <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
-            <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-          </button>
-        </div>
-        <h1>Çalışma alanınıza hoş geldiniz</h1>
-        <p class="hint">Domain hesabınızla atanmış masaüstlerinize ve yetkili yönetim alanlarına erişin.</p>
-        <button id="windowsLoginButton" type="button">Windows Oturumuyla Giriş</button>
-        <p class="hint">Windows Hello parolanızı doldurmaz. Bu seçenek kurumsal Windows kimliğinizi kullanır.</p>
-        <form id="loginForm" class="stack">
-          <label>
-            Kullanıcı adı / UPN
-            <input id="usernameInput" type="text" autocomplete="username" maxlength="256" placeholder="kullanici, EXAMPLE\kullanici veya kullanici@example.test" required />
-          </label>
-          <label>
-            Parola
-            <input id="passwordInput" type="password" autocomplete="current-password" required />
-          </label>
-          <button type="submit" class="secondary">Parola ile Giriş</button>
-        </form>
-        <p class="hint">Yerel yönetici hesabı yalnız ilk kurulum ve kurtarma içindir.</p>
-        <p id="loginError" class="error" role="alert"></p>
-      </section>
-    </section>
-
-    <section id="dashboardView" class="dashboard hidden">
-      <aside class="sidebar panel">
-        <div class="sidebar-head">
-          <h2><img src="/img/berdp-logo.png" alt="" width="30" height="30" />BeRDP</h2>
-          <p id="adminInfo" class="hint"></p>
-        </div>
-
-        <nav class="nav-items" aria-label="Çalışma alanı">
-          <button type="button" class="nav-link" data-page="desktops">Masaüstlerim</button>
-        </nav>
-        <details class="nav-group" data-admin-only open>
-          <summary>Yönetim</summary>
-          <div class="nav-items">
-            <button type="button" class="nav-link active" data-page="overview" data-console-admin-only>Genel Bakış</button>
-            <button type="button" class="nav-link" data-page="users" data-console-admin-only>Kullanıcılar</button>
-            <button type="button" class="nav-link" data-page="authorization" data-console-admin-only>Yetkilendirme</button>
-            <button type="button" class="nav-link" data-page="machines" data-console-admin-only>Makine & Entitlement</button>
-            <button type="button" class="nav-link" data-page="local" data-console-admin-only>Yerel Hesap Bakımı</button>
-          </div>
-        </details>
-
-        <details class="nav-group" data-admin-only open>
-          <summary>Entegrasyon</summary>
-          <div class="nav-items">
-            <button type="button" class="nav-link" data-page="ad" data-console-admin-only>AD Entegrasyon</button>
-          </div>
-        </details>
-
-        <details class="nav-group" data-admin-only open>
-          <summary>Güvenlik & Ağ</summary>
-          <div class="nav-items">
-            <button type="button" class="nav-link" data-page="firewall" data-console-admin-only>Ağ Erişim Kuralları</button>
-            <button type="button" class="nav-link" data-page="installation" data-console-admin-only>Sessiz Kurulum & Kaldırma</button>
-          </div>
-        </details>
-      </aside>
-
-      <section class="content">
-        <header class="content-topbar panel">
-          <div>
-            <h1 id="pageTitle">Genel Bakış</h1>
-            <p class="hint">Kurumsal masaüstleri · Domain kimliği · Merkezi erişim</p>
-          </div>
-          <div class="topbar-actions">
-            <button id="downloadClientButton" type="button" class="secondary" title="BeRDP İstemci Kurulum Paketi indir">⬇ Client Setup İndir</button>
-            <button id="themeToggleButton" type="button" class="theme-toggle" data-theme-toggle aria-pressed="false" aria-label="Karanlık temaya geç" title="Karanlık temaya geç">
-              <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
-              <svg class="icon-sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-            </button>
-            <button id="refreshButton" type="button">Yenile</button>
-            <button id="logoutButton" type="button" class="secondary">Çıkış</button>
-          </div>
-        </header>
-
-        <p id="globalError" class="error" role="alert"></p>
-
-        <section id="page-desktops" class="page hidden">
-          <section class="card">
-            <h2>Tüm Sanal Makineler</h2>
-            <p class="hint">Tüm sanal makinelerin listesi ve atama bilgileri. Erişilebilirlik, sunucudan yapılan TCP kontrolünü gösterir.</p>
-            <div class="filter-row">
-              <input id="desktopsFilterInput" type="text" placeholder="Makine adı, IP, DNS filtrele..." />
-              <button id="applyDesktopsFilterButton" type="button">Uygula</button>
-            </div>
-            <div id="desktopList" class="list" aria-live="polite"></div>
-            <div class="pager-row">
-              <button id="desktopsPrevButton" type="button" class="secondary">Önceki</button>
-              <span id="desktopsPageInfo" class="hint"></span>
-              <button id="desktopsNextButton" type="button" class="secondary">Sonraki</button>
-            </div>
-          </section>
-        </section>
-
-        <section id="page-overview" class="page">
-          <div class="stats-grid">
-            <article class="card stat-card">
-              <h3>Toplam Kullanıcı</h3>
-              <p id="totalUsersStat" class="stat-value">0</p>
-            </article>
-            <article class="card stat-card">
-              <h3>Toplam Makine</h3>
-              <p id="totalMachinesStat" class="stat-value">0</p>
-            </article>
-            <article class="card stat-card">
-              <h3>Admin AD Grup Yetkisi</h3>
-              <p id="adminGroupsStat" class="stat-value">0</p>
-            </article>
-            <article class="card stat-card">
-              <h3>AD Durumu</h3>
-              <p id="adStatusStat" class="stat-value">Pasif</p>
-            </article>
-          </div>
-        </section>
-
-        <section id="page-local" class="page hidden">
-          <p class="notice">Günlük kullanıcı yönetimini Domain Kullanıcıları ve AD Entegrasyon ekranlarından yapın. Yerel hesaplar yalnız ilk kurulum ve kurtarma içindir.</p>
-          <section id="passwordSettingsCard" class="card">
-            <h2>Hesap Parolasını Değiştir</h2>
-            <p class="hint">Lokal hesap içindir. AD parolalarını domain üzerinden değiştirin.</p>
-            <form id="changePasswordForm" class="stack compact">
-              <input id="currentPasswordInput" type="password" placeholder="Mevcut parola" autocomplete="current-password" required />
-              <input id="newAccountPasswordInput" type="password" placeholder="Yeni parola (en az 14 karakter)" autocomplete="new-password" minlength="14" maxlength="72" required />
-              <button type="submit">Parolayı Değiştir</button>
-            </form>
-          </section>
-            <section class="card">
-              <h2>Lokal Kullanıcı Ekle</h2>
-              <form id="createUserForm" class="stack compact">
-                <input id="newUsername" type="text" placeholder="Kullanıcı adı (harf, rakam, . - _)" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{2,63}" maxlength="64" required />
-                <input id="newDisplayName" type="text" placeholder="Görünen ad" required />
-                <input id="newPassword" type="password" placeholder="Parola (en az 14 karakter)" autocomplete="new-password" minlength="14" maxlength="72" required />
-                <button type="submit">Kullanıcı Ekle</button>
-              </form>
-              <p class="hint">Admin yetki verme/kaldırma işlemleri ayrı Yetkilendirme sayfasından yapılır.</p>
-            </section>
-        </section>
-
-        <section id="page-users" class="page hidden">
-            <section class="card">
-              <h2>Domain Kullanıcıları</h2>
-              <p class="hint">Not: AD'deki tüm kullanıcılar otomatik yüklenmez; AD Entegrasyon sayfasından arayıp kullanıcı havuzuna eklenir.</p>
-              <div class="filter-row">
-                <input id="usersFilterInput" type="text" placeholder="Kullanıcı adı, görünen ad, domain..." />
-                <select id="usersSourceFilter">
-                  <option value="ad" selected>Sadece AD</option>
-                  <option value="all">Tüm Kaynaklar</option>
-                  <option value="local">Sadece Lokal</option>
-                </select>
-                <button id="applyUsersFilterButton" type="button">Uygula</button>
-              </div>
-              <div class="pager-row">
-                <button id="usersPrevPageButton" type="button" class="secondary">Önceki</button>
-                <span id="usersPageInfo" class="hint">Sayfa 1</span>
-                <button id="usersNextPageButton" type="button" class="secondary">Sonraki</button>
-              </div>
-              <div id="usersList" class="list"></div>
-            </section>
-        </section>
-
-        <section id="page-authorization" class="page hidden">
-          <div class="grid two-col">
-            <section class="card">
-              <h2>Kişisel Admin Yetkilendirme</h2>
-              <div class="filter-row">
-                <input id="authUsersFilterInput" type="text" placeholder="Kullanıcı filtrele" />
-                <button id="applyAuthUsersFilterButton" type="button">Uygula</button>
-              </div>
-              <div class="pager-row">
-                <button id="authUsersPrevPageButton" type="button" class="secondary">Önceki</button>
-                <span id="authUsersPageInfo" class="hint">Sayfa 1</span>
-                <button id="authUsersNextPageButton" type="button" class="secondary">Sonraki</button>
-              </div>
-              <div id="authorizationUsersList" class="list"></div>
-            </section>
-
-            <section class="card">
-              <h2>AD Grup Bazlı Admin Yetkilendirme</h2>
-              <form id="authGroupSearchForm" class="filter-row">
-                <input id="authGroupSearchInput" type="text" placeholder="AD grup adı ara" />
-                <button type="submit">Ara</button>
-              </form>
-              <div id="authGroupSearchResults" class="list"></div>
-              <h3>Yetkili AD Grupları</h3>
-              <div id="adminAccessGroupsList" class="list"></div>
-            </section>
-          </div>
-        </section>
-
-        <section id="page-machines" class="page hidden">
-          <div class="grid two-col">
-            <section class="card">
-              <h2>1. Makineyi tanımlayın</h2>
-              <form id="createMachineForm" class="stack compact">
-                <input id="newMachineName" type="text" placeholder="Makine adı" required />
-                <input id="newMachineIp" type="text" placeholder="IP adresi" required />
-                <input id="newMachineRdpHostName" type="text" maxlength="253" placeholder="RDP DNS adı (SSO için: vm01.example.test)" />
-                <input id="newMachinePort" type="number" min="1" max="65535" value="3389" required />
-              </form>
-
-              <h3>2. Erişim vereceğiniz kişileri veya grupları seçin</h3>
-              <details class="assignment-section" open>
-              <summary>AD grubu ile erişim (önerilen)</summary>
-              <form id="machineGroupSearchForm" class="filter-row">
-                <input id="machineGroupSearchInput" type="text" placeholder="AD grup ara" />
-                <button type="submit">Ara</button>
-              </form>
-              <div id="machineGroupSearchResults" class="list compact-list"></div>
-              <div id="selectedMachineGroups" class="chip-list"></div>
-              </details>
-              <details class="assignment-section">
-              <summary>Kişiye özel erişim</summary>
-              <form id="machineUserSearchForm" class="filter-row">
-                <input id="machineUserSearchInput" type="text" placeholder="Kullanıcı ara" />
-                <button type="submit">Ara</button>
-              </form>
-              <div id="machineUserSearchResults" class="list compact-list"></div>
-              <div>
-                <p class="hint">Seçili bireysel kullanıcılar</p>
-                <div id="selectedMachineUsers" class="chip-list"></div>
-              </div>
-              </details>
-              <button type="submit" form="createMachineForm">Makineyi ve Seçilen Erişimleri Kaydet</button>
-              <button id="cancelMachineEditButton" type="button" class="secondary hidden">Düzenlemeyi İptal Et</button>
-              <p id="machineCreateInfo" class="hint"></p>
-            </section>
-
-            <section class="card">
-              <h2>Makineler</h2>
-              <div class="filter-row">
-                <input id="machinesFilterInput" type="text" placeholder="Makine adı, DNS veya IP filtrele" />
-                <button id="applyMachinesFilterButton" type="button">Uygula</button>
-              </div>
-              <div class="pager-row">
-                <button id="machinesPrevPageButton" type="button" class="secondary">Önceki</button>
-                <span id="machinesPageInfo" class="hint">Sayfa 1</span>
-                <button id="machinesNextPageButton" type="button" class="secondary">Sonraki</button>
-              </div>
-              <div id="machinesList" class="list"></div>
-            </section>
-          </div>
-        </section>
-
-        <section id="page-ad" class="page hidden">
-          <div class="grid two-col">
-            <section class="card">
-              <h2>AD Entegrasyon Ayarları</h2>
-              <form id="adConfigForm" class="stack compact">
-                <label class="checkbox-row">
-                  <input id="adEnabledInput" type="checkbox" />
-                  Active Directory aktif
-                </label>
-                <input id="adDomainInput" type="text" placeholder="Domain (örn: example.test)" />
-                <input id="adContainerInput" type="text" placeholder="OU=People,DC=example,DC=test (opsiyonel)" />
-                <label class="checkbox-row">
-                  <input id="adUseMachineCredentialsInput" type="checkbox" checked />
-                  Sunucu makine hesabı ile bağlan
-                </label>
-                <input id="adBindUsernameInput" type="text" placeholder="Bind kullanıcı adı (opsiyonel)" />
-                <input id="adBindPasswordInput" type="password" placeholder="Bind parola (opsiyonel)" />
-                <div class="button-row">
-                  <button id="saveAdConfigButton" type="submit">AD Ayarlarını Kaydet</button>
-                  <button id="testAdConfigButton" type="button" class="secondary">Bağlantıyı Test Et</button>
-                </div>
-              </form>
-              <p id="adConfigInfo" class="hint"></p>
-            </section>
-
-            <section class="card">
-              <h2>Domain User Arama</h2>
-              <form id="adUserSearchForm" class="filter-row">
-                <input id="adUserSearchInput" type="text" placeholder="sAMAccountName / displayName / UPN" />
-                <button type="submit">Ara</button>
-              </form>
-              <div id="adSearchResults" class="list"></div>
-            </section>
-          </div>
-        </section>
-
-        <section id="page-firewall" class="page hidden">
-          <section class="card">
-            <h2>Ağ erişimi ve firewall kuralları</h2>
-            <p class="hint">BeRDP servisleri yalnız <code>127.0.0.1</code> üzerinde dinler. İstemciler ve tarayıcılar sunucuya kurumunuzun TLS reverse proxy'si üzerinden HTTPS ile bağlanır; 5001 ve 5173 portlarını dış ağa açmayın.</p>
-          </section>
-
-          <section class="card">
-            <h2>1. İstemci, sunucu ve RDP hedefleri</h2>
-            <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Kaynak</th>
-                  <th>Hedef</th>
-                  <th>Protokol</th>
-                  <th>Port</th>
-                  <th>Açıklama</th>
-                  <th>Durum</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>İstemci ve yönetici ağları</td>
-                  <td>TLS reverse proxy (BeRDP sunucusu)</td>
-                  <td><span class="badge local">TCP</span></td>
-                  <td><strong>443</strong></td>
-                  <td>HTTPS API (<code>/api</code>), yönetim konsolu, Windows SSO ve SignalR WebSocket</td>
-                  <td><span class="badge admin">Zorunlu</span></td>
-                </tr>
-                <tr>
-                  <td>Aynı sunucudaki proxy</td>
-                  <td>BeRDP API / konsol</td>
-                  <td><span class="badge local">TCP</span></td>
-                  <td><strong>5001 / 5173</strong></td>
-                  <td>Yalnız loopback (127.0.0.1); dış ağa açılmaz</td>
-                  <td><span class="badge standard">Yerel</span></td>
-                </tr>
-                <tr>
-                  <td>İstemci ağları</td>
-                  <td>RDP hedefleri (VM/PC)</td>
-                  <td><span class="badge local">TCP</span></td>
-                  <td><strong>3389</strong></td>
-                  <td>Windows Uzak Masaüstü bağlantısı (mstsc)</td>
-                  <td><span class="badge admin">Zorunlu</span></td>
-                </tr>
-                <tr>
-                  <td>İstemci ağları</td>
-                  <td>RDP hedefleri (VM/PC)</td>
-                  <td><span class="badge ad">UDP</span></td>
-                  <td><strong>3389</strong></td>
-                  <td>RDP UDP taşıması: daha akıcı görüntü ve ses</td>
-                  <td><span class="badge standard">Önerilen</span></td>
-                </tr>
-                <tr>
-                  <td>BeRDP sunucusu</td>
-                  <td>RDP hedefleri (VM/PC)</td>
-                  <td><span class="badge local">TCP</span></td>
-                  <td><strong>3389</strong></td>
-                  <td>"RDP erişilebilir" durum kontrolü (TCP bağlantı denemesi)</td>
-                  <td><span class="badge standard">Önerilen</span></td>
-                </tr>
-              </tbody>
-            </table>
-            </div>
-          </section>
-
-          <section class="card">
-            <h2>2. BeRDP sunucusu ve Active Directory</h2>
-            <p class="hint">Yalnız AD entegrasyonu açıksa gereklidir. Kesin kuralları kurumunuzun AD topolojisine göre belirleyin; geniş <code>Any</code> kuralları oluşturmayın.</p>
-            <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Kaynak</th>
-                  <th>Hedef</th>
-                  <th>Protokol</th>
-                  <th>Port</th>
-                  <th>Açıklama</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>BeRDP sunucusu</td>
-                  <td>Domain DNS</td>
-                  <td><span class="badge local">TCP / UDP</span></td>
-                  <td><strong>53</strong></td>
-                  <td>DNS çözümleme ve DC keşfi (SRV)</td>
-                </tr>
-                <tr>
-                  <td>BeRDP sunucusu</td>
-                  <td>Domain Controller</td>
-                  <td><span class="badge local">TCP / UDP</span></td>
-                  <td><strong>88</strong></td>
-                  <td>Kerberos kimlik doğrulama</td>
-                </tr>
-                <tr>
-                  <td>BeRDP sunucusu</td>
-                  <td>Domain Controller</td>
-                  <td><span class="badge local">TCP / UDP</span></td>
-                  <td><strong>389</strong></td>
-                  <td>LDAP / CLDAP sorguları ve kullanıcı arama</td>
-                </tr>
-                <tr>
-                  <td>BeRDP sunucusu</td>
-                  <td>Global Catalog</td>
-                  <td><span class="badge local">TCP</span></td>
-                  <td><strong>3268</strong></td>
-                  <td>Global Catalog sorguları</td>
-                </tr>
-                <tr>
-                  <td>BeRDP sunucusu</td>
-                  <td>Domain Controller</td>
-                  <td><span class="badge local">TCP</span></td>
-                  <td><strong>135, 49152-65535</strong></td>
-                  <td>RPC; grup üyeliği ve NetLogon sorguları</td>
-                </tr>
-              </tbody>
-            </table>
-            </div>
-          </section>
-
-          <section class="card">
-            <h2>3. Hızlı bağlantı kontrolleri (PowerShell)</h2>
-            <pre class="code-block"><code># BeRDP HTTPS adresini test et (TCP 443)
-Test-NetConnection -ComputerName "berdp.example.test" -Port 443
-
-# RDP hedef makine erişimini test et (TCP 3389)
-Test-NetConnection -ComputerName "vm01.example.test" -Port 3389
-
-# Active Directory LDAP erişimini test et (TCP 389)
-Test-NetConnection -ComputerName "dc01.example.test" -Port 389</code></pre>
-          </section>
-        </section>
-
-        <section id="page-installation" class="page hidden">
-          <section class="card">
-            <h2>Kurulum ve kaldırma</h2>
-            <p class="hint">Setup dosyaları çift tıklayıp <em>Kur</em> diyerek kurulur. Aşağıdaki komutlar SCCM, Intune veya GPO ile sessiz dağıtım içindir. İmzasız paketlerde SmartScreen uyarısı görülebilir.</p>
-          </section>
-
-          <section class="card">
-            <h2>1. İstemci sessiz kurulum</h2>
-            <p class="hint">Kullanıcı bilgisayarları (masaüstü kısayolu ile):</p>
-            <pre class="code-block"><code>BeRDP.Client.Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /TASKS="desktopicon" /BACKENDURL="https://berdp.example.test/api" /SSO=0 /LOG="%TEMP%\BeRdpClientInstall.log"</code></pre>
-            <p class="hint">Windows SSO yalnız domain DNS adı ve doğrulanmış Kerberos ortamında <code>/SSO=1</code> ile açılmalıdır. RDP hedefi olarak kullanılacak iş istasyonları için <code>/TASKS="desktopicon,rdphost" /RDPNETWORKS="10.20.0.0/16" /RDPPORT=3389</code> eklenebilir; merkezi GPO ile yönetilen makinelerde kullanmayın.</p>
-          </section>
-
-          <section class="card">
-            <h2>2. İstemci sessiz kaldırma</h2>
-            <pre class="code-block"><code>"C:\Program Files\BeRDP\Client\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART</code></pre>
-          </section>
-
-          <section class="card">
-            <h2>3. Sunucu sessiz kurulum</h2>
-            <p class="hint">Yönetici yetkisiyle çalıştırın. Sessiz kurulumda ilk yönetici sorulmaz; ardından sunucuda yönetici PowerShell ile oluşturun:</p>
-            <pre class="code-block"><code>BeRDP.Server.Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /SSO=0 /LOG="%TEMP%\BeRdpServerInstall.log"
-
-cd "C:\Program Files\BeRDP\Server\Backend"
-.\BeRdp.Backend.exe --bootstrap-admin kurum-admin</code></pre>
-          </section>
-
-          <section class="card">
-            <h2>4. Sunucu sessiz kaldırma</h2>
-            <pre class="code-block"><code>"C:\ProgramData\BeRDP\Server\Uninstall\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART</code></pre>
-            <p class="notice">Sunucu kaldırılırken veritabanı (<code>berdp.db</code>) ve anahtar yedekleri veri kaybını önlemek için silinmez.</p>
-          </section>
-
-          <section class="card">
-            <h2>5. Yükseltme</h2>
-            <p class="hint">Önce veritabanı, yapılandırma ve DataProtectionKeys yedeğini alın. Yeni setup dosyalarını eski sürümü kaldırmadan çalıştırın; mevcut ayarlar, anahtarlar ve hesaplar korunur.</p>
-            <pre class="code-block"><code>Sunucuda:
-BeRDP.Server.Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-
-
-İstemcilerde:
-BeRDP.Client.Setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-</code></pre>
-          </section>
-        </section>
-      </section>
+  <main id="loginView" class="login">
+    <section class="card">
+      <h1><img src="/img/berdp-logo.png" alt="" width="40" height="40" />BeRDP Yönetim</h1>
+      <div id="windowsLogin" class="stack" hidden>
+        <button id="windowsLoginButton" type="button" class="primary">Windows hesabımla giriş yap</button>
+        <p class="divider">veya</p>
+      </div>
+      <form id="loginForm" class="stack">
+        <label>Kullanıcı adı
+          <input id="usernameInput" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="256" required />
+        </label>
+        <label>Parola
+          <input id="passwordInput" type="password" autocomplete="current-password" required />
+        </label>
+        <button id="loginButton" type="submit" class="primary">Giriş yap</button>
+      </form>
+      <p id="loginMessage" class="message error" role="alert"></p>
     </section>
   </main>
-  <footer class="app-footer">© 2026 Berkay Atağ · BeRDP</footer>
+
+  <div id="dashboardView" hidden>
+    <header class="topbar">
+      <span class="brand"><img src="/img/berdp-logo.png" alt="" width="28" height="28" />BeRDP</span>
+      <nav id="navigation" aria-label="Sayfalar">
+        <button type="button" data-page="machines">Makineler</button>
+        <button type="button" data-page="users">Kullanıcılar</button>
+        <button type="button" data-page="settings">Ayarlar</button>
+      </nav>
+      <span id="accountName" class="hint"></span>
+      <button id="themeButton" type="button" class="icon">
+        <svg class="moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20.5 14.6A8.5 8.5 0 0 1 9.4 3.5a8.5 8.5 0 1 0 11.1 11.1Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" /></svg>
+        <svg class="sun" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8" /><path d="M12 2.5v2.2M12 19.3v2.2M4.6 4.6l1.6 1.6M17.8 17.8l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.6 19.4l1.6-1.6M17.8 6.2l1.6-1.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+      </button>
+      <button id="logoutButton" type="button">Çıkış</button>
+    </header>
+
+    <main class="content">
+      <p id="notice" class="message" role="status"></p>
+      <p id="error" class="message error" role="alert"></p>
+
+      <section id="page-machines">
+        <div class="page-head">
+          <h1>Makineler <span id="machineCount" class="count"></span></h1>
+          <input id="machineSearch" type="search" placeholder="Ara" aria-label="Makinelerde ara" autocomplete="off" />
+          <button id="addMachineButton" type="button" class="primary" data-admin>Makine ekle</button>
+        </div>
+        <table>
+          <thead><tr><th>Makine</th><th>Bağlanabilenler</th><th>Durum</th><th><span class="visually-hidden">İşlemler</span></th></tr></thead>
+          <tbody id="machineList"></tbody>
+        </table>
+        <p id="machineEmpty" class="empty" hidden></p>
+        <button id="moreMachinesButton" type="button" class="more" hidden>Daha fazla göster</button>
+      </section>
+
+      <section id="page-users" hidden>
+        <div class="page-head">
+          <h1>Kullanıcılar <span id="userCount" class="count"></span></h1>
+          <input id="userSearch" type="search" placeholder="Ara" aria-label="Kullanıcılarda ara" autocomplete="off" />
+          <button id="addUserButton" type="button" class="primary">Kullanıcı ekle</button>
+        </div>
+        <table>
+          <thead><tr><th>Kişi</th><th>Son giriş</th><th>Yetki</th><th><span class="visually-hidden">İşlemler</span></th></tr></thead>
+          <tbody id="userList"></tbody>
+        </table>
+        <p id="userEmpty" class="empty" hidden></p>
+        <button id="moreUsersButton" type="button" class="more" hidden>Daha fazla göster</button>
+
+        <section id="adminGroups">
+          <div class="page-head">
+            <h2>Yönetici grupları</h2>
+            <button id="addGroupButton" type="button">Grup ekle</button>
+          </div>
+          <p class="hint">Bu Active Directory gruplarının üyeleri konsola yönetici olarak girer.</p>
+          <ul id="adminGroupList" class="rows"></ul>
+        </section>
+      </section>
+
+      <section id="page-settings" hidden>
+        <h1>Ayarlar</h1>
+
+        <form id="directoryForm" class="card stack">
+          <h2>Active Directory</h2>
+          <p id="directoryStatus" class="hint"></p>
+          <p id="ssoStatus" class="hint"></p>
+          <label class="choice"><input id="directoryEnabled" type="checkbox" />Domain kullanıcıları BeRDP'yi kullanabilsin</label>
+          <label>Domain
+            <input id="directoryDomain" type="text" maxlength="128" placeholder="firma.local" autocomplete="off" autocapitalize="none" spellcheck="false" />
+          </label>
+          <details id="directoryAdvanced">
+            <summary>Bağlantı ayrıntıları</summary>
+            <div class="stack">
+              <label>LDAP yolu <span class="hint">(boşsa bütün domain kullanılır)</span>
+                <input id="directoryContainer" type="text" maxlength="512" placeholder="OU=Personel,DC=firma,DC=local" autocomplete="off" autocapitalize="none" spellcheck="false" />
+              </label>
+              <label class="choice"><input id="directoryServerAccount" type="checkbox" />Bu sunucunun kendi hesabıyla bağlan (önerilir)</label>
+              <div id="directoryBind" class="stack">
+                <label>Bağlantı kullanıcısı
+                  <input id="directoryBindUser" type="text" maxlength="256" autocomplete="off" autocapitalize="none" spellcheck="false" />
+                </label>
+                <label>Bağlantı parolası
+                  <input id="directoryBindPassword" type="password" autocomplete="new-password" />
+                </label>
+              </div>
+            </div>
+          </details>
+          <div class="actions">
+            <button type="submit" class="primary">Kaydet</button>
+            <button id="testDirectoryButton" type="button">Bağlantıyı dene</button>
+          </div>
+        </form>
+
+        <section class="card stack">
+          <h2>Masaüstü uygulaması</h2>
+          <p class="hint">Kullanıcılar makinelere bu uygulamayla bağlanır.</p>
+          <div class="actions"><a id="clientDownload" class="button">Kurulum dosyasını indir</a></div>
+          <details>
+            <summary>Birçok bilgisayara birden kurmak</summary>
+            <div class="stack">
+              <p class="hint">Intune, SCCM veya Grup İlkesi ile şu komutu çalıştırın:</p>
+              <code id="clientCommand"></code>
+            </div>
+          </details>
+          <details>
+            <summary>Uzak masaüstünde parolanın hiç sorulmaması</summary>
+            <div class="stack">
+              <p class="hint">BeRDP parolayı ilk bağlantıda bir kez sorar, sonra kendisi girer. İlk soruyu da kaldırmak için makineleri bilgisayar adıyla kaydedin ve Grup İlkesi'nde (System › Credentials Delegation) şunlardan birini açın:</p>
+              <ul class="hint">
+                <li>İstemcilerde <strong>Allow delegating default credentials</strong>, listeye <code>TERMSRV/*.firma.local</code>. Credential Guard açık bilgisayarlarda çalışmaz.</li>
+                <li>Makinelerde <strong>Remote host allows delegation of nonexportable credentials</strong>, istemcilerde <strong>Restrict delegation of credentials to remote servers</strong> seçeneğini <strong>Require Remote Credential Guard</strong> yapın.</li>
+              </ul>
+            </div>
+          </details>
+          <details>
+            <summary>Güvenlik duvarında açılacak portlar</summary>
+            <table>
+              <thead><tr><th>Nereden</th><th>Nereye</th><th>Port</th></tr></thead>
+              <tbody>
+                <tr><td>Kullanıcı bilgisayarları</td><td>BeRDP sunucusu</td><td>TCP 443</td></tr>
+                <tr><td>Kullanıcı bilgisayarları</td><td>Makineler</td><td>TCP ve UDP 3389</td></tr>
+                <tr><td>BeRDP sunucusu</td><td>Makineler</td><td>TCP 3389 (durum için)</td></tr>
+                <tr><td>BeRDP sunucusu</td><td>Domain denetleyicisi</td><td>53, 88, 389, 3268, 135, 49152-65535</td></tr>
+              </tbody>
+            </table>
+          </details>
+        </section>
+
+        <form id="passwordForm" class="card stack">
+          <h2>Parolam</h2>
+          <label>Şimdiki parola
+            <input id="currentPassword" type="password" autocomplete="current-password" required />
+          </label>
+          <label>Yeni parola <span class="hint">(en az 14 karakter)</span>
+            <input id="newPassword" type="password" autocomplete="new-password" pattern=".{14,}" title="En az 14 karakter" maxlength="72" required />
+          </label>
+          <div class="actions"><button type="submit">Parolayı değiştir</button></div>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <footer>© 2026 Berkay Atağ · BeRDP</footer>
+
+  <dialog id="machineDialog" aria-labelledby="machineTitle">
+    <form id="machineForm" class="stack">
+      <h2 id="machineTitle"></h2>
+      <label>Bilgisayar adı veya IP adresi
+        <input id="machineAddress" type="text" maxlength="253" placeholder="pc01.firma.local" autocomplete="off" autocapitalize="none" spellcheck="false" required autofocus />
+      </label>
+      <p id="machineAddressHint" class="hint" hidden>Windows hesabıyla parolasız bağlantı için IP adresi yerine bilgisayar adını yazın.</p>
+      <fieldset class="stack">
+        <legend>Kimler bağlanabilir?</legend>
+        <ul id="machineAccess" class="chips"></ul>
+        <input id="accessSearch" type="search" placeholder="Kişi veya grup adı yazın" aria-label="Kişi veya grup ara" autocomplete="off" />
+        <p id="accessHint" class="hint" role="status"></p>
+        <ul id="accessResults" class="rows results"></ul>
+      </fieldset>
+      <details id="machineOptions">
+        <summary>Görünen ad ve port</summary>
+        <div class="stack">
+          <label>Görünen ad
+            <input id="machineName" type="text" maxlength="128" placeholder="Boş bırakılırsa bilgisayar adı" autocomplete="off" />
+          </label>
+          <label>RDP portu
+            <input id="machinePort" type="number" min="1" max="65535" value="3389" required />
+          </label>
+        </div>
+      </details>
+      <p id="machineError" class="message error" role="alert"></p>
+      <div class="actions">
+        <button id="deleteMachineButton" type="button" class="danger">Makineyi sil</button>
+        <span class="spacer"></span>
+        <button type="button" data-close>Vazgeç</button>
+        <button id="saveMachineButton" type="submit" class="primary">Kaydet</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="userDialog" aria-labelledby="userTitle">
+    <div class="stack">
+      <h2 id="userTitle"></h2>
+      <div id="directoryPicker" class="stack">
+        <input id="directorySearch" type="search" autocomplete="off" autofocus />
+        <p id="directoryHint" class="hint" role="status"></p>
+        <ul id="directoryResults" class="rows results"></ul>
+      </div>
+      <details id="localUser">
+        <summary>Domain dışında yerel hesap</summary>
+        <form id="localUserForm" class="stack">
+          <label>Ad soyad
+            <input id="localName" type="text" maxlength="128" autocomplete="off" required />
+          </label>
+          <label>Kullanıcı adı
+            <input id="localUsername" type="text" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{2,63}" title="En az 3 karakter: harf, rakam, nokta, tire veya alt çizgi" autocomplete="off" autocapitalize="none" spellcheck="false" required />
+          </label>
+          <label>Parola <span class="hint">(en az 14 karakter)</span>
+            <input id="localPassword" type="password" autocomplete="new-password" pattern=".{14,}" title="En az 14 karakter" maxlength="72" required />
+          </label>
+          <label class="choice"><input id="localAdmin" type="checkbox" />Yönetici olsun</label>
+          <div class="actions"><button type="submit" class="primary">Hesabı oluştur</button></div>
+        </form>
+      </details>
+      <p id="userError" class="message error" role="alert"></p>
+      <div class="actions">
+        <span class="spacer"></span>
+        <button type="button" data-close>Kapat</button>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="confirmDialog" aria-labelledby="confirmText">
+    <div class="stack">
+      <p id="confirmText"></p>
+      <div class="actions">
+        <span class="spacer"></span>
+        <button type="button" data-close>Vazgeç</button>
+        <button id="confirmButton" type="button" class="primary"></button>
+      </div>
+    </div>
+  </dialog>
 
   <script src="/config.js"></script>
   <script src="/js/app.js"></script>

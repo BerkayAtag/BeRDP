@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Sockets;
 using Microsoft.Extensions.Caching.Memory;
 
@@ -49,6 +50,22 @@ public sealed class RdpAvailabilityService(IMemoryCache cache, ILogger<RdpAvaila
         finally
         {
             _concurrency.Release();
+        }
+    }
+
+    public async Task<string?> FindAddressAsync(string hostName, CancellationToken cancellationToken)
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        try
+        {
+            var addresses = await Dns.GetHostAddressesAsync(hostName, timeout.Token);
+            return (addresses.FirstOrDefault(x => x.AddressFamily == AddressFamily.InterNetwork) ?? addresses.FirstOrDefault())?.ToString();
+        }
+        catch (Exception ex) when (ex is SocketException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            logger.LogDebug("DNS lookup for {Host} failed: {Error}.", hostName, ex.Message);
+            return null;
         }
     }
 

@@ -29,21 +29,16 @@ public static class RdpProfileWriter
         return port == 3389 ? host : $"{host}:{port}";
     }
 
+    /// <param name="username">Null if Windows signs in with its own session.</param>
     public static string Build(
-        string ipAddress, int port, string username,
-        MachineRdpLocalResourceOptions options, IReadOnlyList<RdpMonitorViewModel> monitors,
-        bool useWindowsSso = false, bool promptForCredentials = true)
+        string ipAddress, int port, string? username, MachineRdpLocalResourceOptions options,
+        IReadOnlyList<RdpMonitorViewModel> monitors, bool promptForCredentials)
     {
-        if (username.IndexOfAny(['\r', '\n', '\0']) >= 0)
+        if (username?.IndexOfAny(['\r', '\n', '\0']) >= 0)
         {
             throw new InvalidOperationException("RDP kullanıcı adı geçersiz karakter içeriyor.");
         }
         var endpoint = Endpoint(ipAddress, port);
-        if (useWindowsSso && (Uri.CheckHostName(ipAddress) != UriHostNameType.Dns ||
-            !ipAddress.Contains('.') || string.Equals(ipAddress, "localhost", StringComparison.OrdinalIgnoreCase)))
-        {
-            throw new InvalidOperationException("Remote Credential Guard için hedefin tam domain DNS adı gerekir; IP kullanılamaz.");
-        }
         var settings = new StringBuilder(RdpDisplaySettings.Build(options, monitors));
         foreach (var line in new[]
         {
@@ -55,24 +50,27 @@ public static class RdpProfileWriter
             "disable wallpaper:i:1", "disable full window drag:i:1", "disable menu anims:i:1",
             "bitmapcachepersistenable:i:0", "autoreconnection enabled:i:1",
             "disable cursor setting:i:0", "audiomode:i:0", "audiocapturemode:i:1", "videoplaybackmode:i:1",
-            $"prompt for credentials:i:{(promptForCredentials && !useWindowsSso ? 1 : 0)}", "promptcredentialonce:i:1", "authentication level:i:2",
-            "negotiate security layer:i:1", "redirectposdevices:i:0", "redirectwebauthn:i:0"
+            $"prompt for credentials:i:{Boolean(promptForCredentials)}", "promptcredentialonce:i:1", "authentication level:i:2",
+            "negotiate security layer:i:1", "enablecredsspsupport:i:1"
         })
         {
             settings.AppendLine(line);
         }
-        // Remote Credential Guard always uses the current Windows identity.
-        if (!useWindowsSso) { settings.AppendLine($"username:s:{username}"); }
-        settings.AppendLine("enablecredsspsupport:i:1");
+        if (!string.IsNullOrEmpty(username)) settings.AppendLine($"username:s:{username}");
         settings.AppendLine($"full address:s:{endpoint}");
         settings.AppendLine($"alternate full address:s:{endpoint}");
-        settings.AppendLine($"redirectclipboard:i:{Boolean(options.RedirectClipboard)}");
-        settings.AppendLine($"redirectprinters:i:{Boolean(options.RedirectPrinters)}");
-        settings.AppendLine($"redirectsmartcards:i:{Boolean(options.RedirectSmartCards)}");
-        settings.AppendLine($"redirectcomports:i:{Boolean(options.RedirectComPorts)}");
-        settings.AppendLine($"redirectdrives:i:{Boolean(options.RedirectDrives)}");
-        settings.AppendLine($"drivestoredirect:s:{(options.RedirectDrives ? "*" : string.Empty)}");
-        settings.AppendLine($"devicestoredirect:s:{(options.RedirectPnPDevices ? "*" : string.Empty)}");
+        if (options.HasCustomDevices)
+        {
+            settings.AppendLine($"redirectclipboard:i:{Boolean(options.RedirectClipboard)}");
+            settings.AppendLine($"redirectprinters:i:{Boolean(options.RedirectPrinters)}");
+            settings.AppendLine($"redirectsmartcards:i:{Boolean(options.RedirectSmartCards)}");
+            settings.AppendLine($"redirectcomports:i:{Boolean(options.RedirectComPorts)}");
+            settings.AppendLine($"redirectdrives:i:{Boolean(options.RedirectDrives)}");
+            settings.AppendLine($"drivestoredirect:s:{(options.RedirectDrives ? "*" : string.Empty)}");
+            settings.AppendLine($"devicestoredirect:s:{(options.RedirectPnPDevices ? "*" : string.Empty)}");
+            settings.AppendLine("redirectposdevices:i:0");
+            settings.AppendLine("redirectwebauthn:i:0");
+        }
         return settings.ToString();
     }
 

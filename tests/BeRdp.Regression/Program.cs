@@ -5,6 +5,7 @@ using BeRdp.Backend.Services;
 using LoginRequest = BeRdp.Backend.Dtos.Auth.LoginRequest;
 using BackendLoginResponse = BeRdp.Backend.Dtos.Auth.LoginResponse;
 using BeRdp.Client.Models;
+using BeRdp.Client.RdpSignIn;
 using BeRdp.Client.Services;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Data.Sqlite;
@@ -24,18 +25,42 @@ using BeRdp.Backend.Hubs;
 using BeRdp.Backend.Models;
 
 var passed = 0;
+var failures = new List<string>();
 void Check(bool condition, string message)
 {
-    if (!condition) { throw new InvalidOperationException(message); }
-    passed++;
-    Console.WriteLine($"PASS {message}");
+    if (condition) passed++; else failures.Add(message);
+    Console.WriteLine($"{(condition ? "PASS" : "FAIL")} {message}");
 }
 void ExpectInvalid(Action action, string message)
 {
     try { action(); }
     catch (InvalidOperationException) { Check(true, message); return; }
-    throw new InvalidOperationException("Expected rejection: " + message);
+    Check(false, message);
 }
+
+int Report()
+{
+    if (failures.Count > 0)
+    {
+        Console.Error.WriteLine($"FAILED: {failures.Count} of {passed + failures.Count} regression checks:");
+        foreach (var failure in failures) Console.Error.WriteLine("  - " + failure);
+        return 1;
+    }
+    Console.WriteLine($"SUCCESS: {passed} regression checks passed.");
+    return 0;
+}
+
+// "BeRdp.Regression.exe client" repeats only the desktop client checks while working on them.
+if (args is ["client"])
+{
+    await ClientSignInChecks.RunAsync(Check);
+    await RdpSignInChecks.RunAsync(Check);
+    ClientWindowChecks.Run(Check);
+    return Report();
+}
+
+// "BeRdp.Regression.exe pictures docs/ui" draws the desktop client for the landing page.
+if (args is ["pictures", var folder]) return ClientPictures.Draw(folder);
 
 Check(ActiveDirectoryLdapPath.Validate("corp.example", "OU=Staff, OU=Corp, DC=corp, DC=example") is null,
     "CORP OU accepts spaces after separators");
@@ -168,16 +193,23 @@ var directoryPrincipal = new ClaimsPrincipal(new ClaimsIdentity([
     new Claim("security_stamp", directorySessionUser.SecurityStamp),
     new Claim("ad_group", "revoked-group")
 ], "regression"));
-var liveDirectory = new RegressionDirectoryService { Groups = ["current-group"] };
+var liveDirectory = new FakeDirectory();
+var liveAccount = liveDirectory.Add("ad-validation", "S-1-5-21-1-1-1-1100", "ad-validation@corp.example", "current-group");
 var directoryValidator = new SessionTokenValidator(context, new UserAuthorizationService(context), directoryConfig, liveDirectory);
 Check(await directoryValidator.ValidateAsync(directoryPrincipal, CancellationToken.None) &&
     directoryPrincipal.HasClaim("ad_group", "current-group") && !directoryPrincipal.HasClaim("ad_group", "revoked-group"),
     "AD session replaces stale token groups with current directory membership");
-liveDirectory.Groups = [];
+liveAccount.Groups = [];
 Check(await directoryValidator.ValidateAsync(directoryPrincipal, CancellationToken.None) &&
     !directoryPrincipal.HasClaim(c => c.Type == "ad_group"), "AD group removal takes effect on the next request");
+liveAccount.Enabled = false;
+Check(!await directoryValidator.ValidateAsync(directoryPrincipal, CancellationToken.None), "A disabled domain account loses its session");
+liveAccount.Enabled = true;
 liveDirectory.Unavailable = true;
-Check(!await directoryValidator.ValidateAsync(directoryPrincipal, CancellationToken.None), "Directory failure or disabled account fails closed");
+var acceptedWithoutDirectory = false;
+try { acceptedWithoutDirectory = await directoryValidator.ValidateAsync(directoryPrincipal, CancellationToken.None); }
+catch (DirectoryUnavailableException) { /* SecurityChecks covers the answer that the client gets. */ }
+Check(!acceptedWithoutDirectory, "Directory failure fails closed");
 context.Users.Remove(directorySessionUser);
 context.SaveChanges();
 
@@ -229,8 +261,10 @@ var clone = displayOptions.Clone();
 clone.SelectedMonitorDevices.Clear();
 Check(displayOptions.SelectedMonitorDevices.Count == 1, "Saved options clone is independent");
 Check(RdpProfileWriter.Endpoint("2001:db8::1", 3390) == "[2001:db8::1]:3390", "IPv6 RDP endpoint is bracketed");
-Check(new MachineRdpLocalResourceOptions { UseRemoteCredentialGuard = true }.Clone().UseRemoteCredentialGuard, "Remote Credential Guard selection survives cloning");
-var profile = RdpProfileWriter.Build("192.0.2.1", 3389, @"CORP\test", displayOptions, monitors);
+Check(new MachineRdpLocalResourceOptions { SignInMethod = RdpSignInMethod.WindowsSession }.Clone().SignInMethod == RdpSignInMethod.WindowsSession,
+    "Remote Credential Guard selection survives cloning");
+displayOptions.UseCustomDevices = true;
+var profile = RdpProfileWriter.Build("192.0.2.1", 3389, @"CORP\test", displayOptions, monitors, promptForCredentials: true);
 Check(profile.Contains("session bpp:i:32") &&
     profile.Contains("redirectclipboard:i:1"), "RDP profile keeps modern graphics and resource redirects");
 Check(profile.Contains("connection type:i:7") && profile.Contains("networkautodetect:i:1") &&
@@ -247,7 +281,7 @@ Check(!profile.Contains("bitmapcachepersistenable:i:1") &&
     profile.Contains("autoreconnection enabled:i:1") &&
     profile.Contains("networkautodetect:i:1"),
     "RDP supports recovery without persistent bitmap caching");
-ExpectInvalid(() => RdpProfileWriter.Build("192.0.2.1", 3389, "test\r\ninjected", displayOptions, monitors),
+ExpectInvalid(() => RdpProfileWriter.Build("192.0.2.1", 3389, "test\r\ninjected", displayOptions, monitors, promptForCredentials: true),
     "RDP username cannot inject settings");
 Check(BackendAddressStore.Validate("https://server:5001").AbsoluteUri == "https://server:5001/",
     "Backend address is normalized");
@@ -259,6 +293,11 @@ Check(BackendEndpointResolver.ParseConfigScript(new Uri("http://localhost:5173/"
     "Client reads the API address from the admin console config.js");
 ExpectInvalid(() => BackendEndpointResolver.ParseConfigScript(new Uri("https://server:5173/"), portalConfig),
     "HTTPS portal cannot downgrade to HTTP API");
+Check(BackendEndpointResolver.ParseConfigScript(new Uri("https://berdp.corp.example/"),
+        "window.__APP_CONFIG__ = { backendBaseUrl: \"/api\" };")?.AbsoluteUri == "https://berdp.corp.example/api/",
+    "The API address next to the console is found from the console's address");
+ExpectInvalid(() => BackendEndpointResolver.ParseConfigScript(new Uri("https://berdp.corp.example/"),
+    "window.__APP_CONFIG__ = { backendBaseUrl: \"//evil.example/api\" };"), "A relative address cannot lead to another host");
 ExpectInvalid(() => BackendAddressStore.Validate("http://server:5001"), "Remote cleartext API rejected");
 ExpectInvalid(() => BackendEndpointResolver.ParseConfigScript(new Uri("https://server/"),
     "window.__APP_CONFIG__ = { backendBaseUrl: \"https://evil.example\" };"), "Discovery cannot change trusted host");
@@ -294,10 +333,10 @@ var resolvedApi = await BackendEndpointResolver.ResolveAsync(
     CancellationToken.None);
 Check(!resolvedApi.WasCorrected && resolvedApi.Notice is null,
     "A valid backend address is left unchanged");
-var ssoProfile = RdpProfileWriter.Build("vm01.corp.example", 3389, "upn@corp.example", displayOptions, monitors, true);
+var ssoProfile = RdpProfileWriter.Build("vm01.corp.example", 3389, null, displayOptions, monitors, promptForCredentials: false);
 Check(!ssoProfile.Contains("username:s:") && ssoProfile.Contains("prompt for credentials:i:0"), "Remote Credential Guard does not request a delegated password");
-Check(profile.Contains("prompt for credentials:i:1") && profile.Contains("enablecredsspsupport:i:1"), "Default RDP uses native credential prompt and retains NLA");
-var promptProfile = RdpProfileWriter.Build("vm01.corp.example", 3389, @"CORP\sam123", displayOptions, monitors, false, true);
+Check(profile.Contains("prompt for credentials:i:1") && profile.Contains("enablecredsspsupport:i:1"), "The native credential prompt retains NLA");
+var promptProfile = RdpProfileWriter.Build("vm01.corp.example", 3389, @"CORP\sam123", displayOptions, monitors, promptForCredentials: true);
 Check(promptProfile.Contains("prompt for credentials:i:1") &&
     promptProfile.Contains(@"username:s:CORP\sam123") &&
     promptProfile.Contains("redirectsmartcards:i:0") &&
@@ -306,12 +345,6 @@ Check(promptProfile.Contains("prompt for credentials:i:1") &&
 Check(ssoProfile.Contains("full address:s:vm01.corp.example") &&
     ssoProfile.Contains("enablecredsspsupport:i:1") && !ssoProfile.Contains("password 51"),
     "SSO profile keeps DNS and NLA without embedding a password");
-ExpectInvalid(() => RdpProfileWriter.Build("192.0.2.1", 3389, "upn@corp.example", displayOptions, monitors, true),
-    "SSO rejects IPv4 instead of falling back to NTLM");
-ExpectInvalid(() => RdpProfileWriter.Build("2001:db8::1", 3389, "upn@corp.example", displayOptions, monitors, true),
-    "SSO rejects IPv6");
-ExpectInvalid(() => RdpProfileWriter.Build("localhost", 3389, "upn@corp.example", displayOptions, monitors, true),
-    "SSO rejects localhost");
 var directoryUser = new ActiveDirectoryDirectoryUser
 {
     SamAccountName = "sam123", DomainName = "corp.example", DisplayName = "Domain Test",
@@ -340,7 +373,15 @@ using var services = new ServiceCollection().AddLogging().AddSignalR().Services.
 var hubContext = services.GetRequiredService<IHubContext<AssignmentsHub>>();
 var authService = new UserAuthorizationService(context);
 var availabilityProbe = new RegressionAvailability();
-var machinesController = new MachinesController(context, hubContext, availabilityProbe)
+var gatewaySettings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+{
+    ["BrowserRdp:Enabled"] = "true",
+    ["BrowserRdp:BaseUrl"] = "https://gateway.example.test/guacamole",
+    ["BrowserRdp:JsonSecretKey"] = "00112233445566778899aabbccddeeff"
+}).Build();
+var gateway = new BrowserRdpGateway(gatewaySettings);
+var machinesController = new MachinesController(context, hubContext, availabilityProbe,
+    new ActiveDirectoryConfigurationService(context, new ConfigurationBuilder().Build(), new EphemeralDataProtectionProvider()), gateway)
 {
     ControllerContext = new ControllerContext
     {
@@ -416,25 +457,18 @@ Check(!context.UserMachines.Any(x => x.MachineId == machineId) &&
 var revokedResult = await machinesController.GetMachines(null, 0, 500, false, CancellationToken.None);
 Check(((IReadOnlyList<MachineResponse>)((OkObjectResult)revokedResult.Result!).Value!).Count == 0,
     "Removed machine group entitlement disappears even for a token with the old group claim");
-var gatewaySettings = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
-{
-    ["BrowserRdp:Enabled"] = "true",
-    ["BrowserRdp:BaseUrl"] = "https://gateway.example.test/guacamole",
-    ["BrowserRdp:JsonSecretKey"] = "00112233445566778899aabbccddeeff"
-}).Build();
-var gateway = new BrowserRdpGateway(gatewaySettings);
-Check(await machinesController.CreateBrowserSession(machineId, gateway, CancellationToken.None) is ForbidResult,
+Check(await machinesController.CreateBrowserSession(machineId, CancellationToken.None) is ForbidResult,
     "Local account cannot request a browser RDP ticket");
 user.IsActiveDirectoryUser = true;
 context.SaveChanges();
-Check(await machinesController.CreateBrowserSession(machineId, gateway, CancellationToken.None) is NotFoundObjectResult,
+Check(await machinesController.CreateBrowserSession(machineId, CancellationToken.None) is NotFoundObjectResult,
     "Removed entitlement prevents browser RDP launch even if the machine ID is known");
 context.UserMachines.Add(new BeRdp.Backend.Models.UserMachine { UserId = user.Id, MachineId = machineId });
 context.SaveChanges();
-Check(await machinesController.CreateBrowserSession(machineId, gateway, CancellationToken.None) is OkObjectResult,
+Check(await machinesController.CreateBrowserSession(machineId, CancellationToken.None) is OkObjectResult,
     "Assigned domain account can request a browser RDP ticket");
 gatewaySettings["BrowserRdp:Enabled"] = "false";
-Check(await machinesController.CreateBrowserSession(machineId, gateway, CancellationToken.None)
+Check(await machinesController.CreateBrowserSession(machineId, CancellationToken.None)
     is ObjectResult { StatusCode: 503 }, "Missing gateway is an explicit service-unavailable error");
 gatewaySettings["BrowserRdp:Enabled"] = "true";
 var now = DateTimeOffset.UtcNow;
@@ -492,15 +526,22 @@ context.Users.AddRange(
     new User { Username = @"corp.example\shared01", DisplayName = "Shared AD", IsActiveDirectoryUser = true, DomainName = "corp.example" });
 context.SaveChanges();
 
-var loginDirectory = new RegressionDirectoryService();
+var loginDirectory = new FakeDirectory();
+loginDirectory.Add("aduser", "S-1-5-21-1-1-1-1201", "aduser@corp.example");
+loginDirectory.Add("noupn", "S-1-5-21-1-1-1-1202");
+loginDirectory.Add("upnonly", "S-1-5-21-1-1-1-1203", "upnonly@corp.example");
+loginDirectory.Add("dupuser", "S-1-5-21-1-1-1-1204");
+loginDirectory.Add("shared01", "S-1-5-21-1-1-1-1205");
 var authController = new AuthController(
     context,
     new JwtTokenService(configuration),
     directoryConfig,
     loginDirectory,
+    new DirectorySignInService(context, loginDirectory, new UserAuthorizationService(context), NullLogger<DirectorySignInService>.Instance),
     new UserAuthorizationService(context),
-    NullLogger<AuthController>.Instance,
-    configuration)
+    // The matrix below tries many identifiers from one address; SecurityChecks covers the limit itself.
+    new LoginThrottle(new SecurityChecks.ManualClock()),
+    NullLogger<AuthController>.Instance)
 {
     ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
 };
@@ -582,7 +623,7 @@ Check(adLogin.IsActiveDirectoryUser && adLogin.Username == @"corp.example\aduser
 await LoginOkAsync(@"corp\aduser", "AdPass123!", "AD user logs in with the NetBIOS domain prefix");
 await LoginOkAsync(@"corp.example\aduser", "AdPass123!", "AD user logs in with the DNS domain prefix");
 await LoginOkAsync("aduser@corp.example", "AdPass123!", "AD user logs in with the stored UPN");
-Check(loginDirectory.LastValidatedUsername == "aduser@corp.example", "AD authentication uses the canonical UPN rather than a stored domain alias");
+Check(adLogin.RdpUsername == "aduser@corp.example", "The Windows user name comes from the directory rather than the typed alias");
 await LoginOkAsync("aduser@CORP", "AdPass123!", "AD user logs in with a NetBIOS UPN suffix");
 await LoginOkAsync("noupn@corp.example", "AdPass123!", "AD user without a stored UPN resolves through its domain");
 Check((await authController.Login(new LoginRequest { Username = "otheruser@staff.example", Password = "AdPass123!" }, CancellationToken.None)).Result is UnauthorizedObjectResult, "Foreign directory account cannot authenticate against configured domain");
@@ -597,8 +638,8 @@ await LoginRejectedAsync("upnonly@staff.example", "AdPass123!", 401,
     "A UPN-only AD account rejects a different FQDN suffix");
 await LoginRejectedAsync(@"staff.example\aduser", "AdPass123!", 401,
     "A wrong domain prefix does not match another domain's AD account");
-await LoginRejectedAsync("dupuser", "AdPass123!", 400,
-    "An ambiguous plain SAM returns guidance instead of guessing a domain");
+Check((await LoginOkAsync("dupuser", "AdPass123!", "A plain name belongs to the configured domain")).Username == @"corp.example\dupuser",
+    "Another domain's account with the same name is never chosen");
 await LoginOkAsync(@"corp\dupuser", "AdPass123!", "An ambiguous SAM resolves with the NetBIOS domain prefix");
 await LoginRejectedAsync(@"staff.example\dupuser", "AdPass123!", 401, "Foreign-domain duplicate SAM cannot authenticate against configured directory");
 await LoginRejectedAsync("user01", "WrongPassword!", 401, "Wrong password is rejected for a local entitlement user");
@@ -622,55 +663,14 @@ var usernameMaxLength = typeof(LoginRequest).GetProperty(nameof(LoginRequest.Use
     .Single().Length;
 Check(usernameMaxLength >= 256, "Login accepts long UPN/domain-qualified identifiers");
 
-Console.WriteLine($"SUCCESS: {passed} regression checks passed.");
+await SecurityChecks.RunAsync(Check);
+await DirectorySignInChecks.RunAsync(Check);
+await ConsoleApiChecks.RunAsync(Check);
+await ClientSignInChecks.RunAsync(Check);
+await RdpSignInChecks.RunAsync(Check);
+ClientWindowChecks.Run(Check);
 
-sealed class RegressionDirectoryService : IActiveDirectoryService
-{
-    private const string Password = "AdPass123!";
-    public string? LastValidatedUsername { get; private set; }
-    public IReadOnlyList<string> Groups { get; set; } = [];
-    public bool Unavailable { get; set; }
-
-    public Task<ActiveDirectoryDirectoryUser> GetUserBySidAsync(
-        string sid,
-        ActiveDirectoryConfiguration configuration,
-        CancellationToken cancellationToken)
-        => throw new InvalidOperationException("SID lookup is not used in the login matrix.");
-
-    public Task TestConnectionAsync(ActiveDirectoryConfiguration configuration, CancellationToken cancellationToken)
-        => Task.CompletedTask;
-
-    public Task<bool> ValidateCredentialsAsync(
-        string username,
-        string password,
-        ActiveDirectoryConfiguration configuration,
-        CancellationToken cancellationToken)
-    {
-        LastValidatedUsername = username;
-        return Task.FromResult(password == Password);
-    }
-
-    public Task<IReadOnlyList<ActiveDirectoryDirectoryUser>> SearchUsersAsync(
-        string query,
-        int limit,
-        ActiveDirectoryConfiguration configuration,
-        CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<ActiveDirectoryDirectoryUser>>([]);
-
-    public Task<IReadOnlyList<ActiveDirectoryDirectoryGroup>> SearchGroupsAsync(
-        string query,
-        int limit,
-        ActiveDirectoryConfiguration configuration,
-        CancellationToken cancellationToken)
-        => Task.FromResult<IReadOnlyList<ActiveDirectoryDirectoryGroup>>([]);
-
-    public Task<IReadOnlyList<string>> GetUserGroupNamesAsync(
-        string username,
-        ActiveDirectoryConfiguration configuration,
-        CancellationToken cancellationToken)
-        => Unavailable ? throw new InvalidOperationException("Directory unavailable or account disabled")
-            : Task.FromResult(Groups);
-}
+return Report();
 
 sealed class RegressionAvailability : IRdpAvailabilityService
 {
@@ -680,4 +680,5 @@ sealed class RegressionAvailability : IRdpAvailabilityService
         Targets.Add(ipAddress);
         return Task.FromResult(true);
     }
+    public Task<string?> FindAddressAsync(string hostName, CancellationToken cancellationToken) => Task.FromResult<string?>(null);
 }

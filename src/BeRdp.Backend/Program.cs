@@ -6,26 +6,33 @@ using BeRdp.Backend.Hubs;
 using BeRdp.Backend.Services;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
-using Microsoft.AspNetCore.Authentication.Negotiate;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting.WindowsServices;
+using Microsoft.Extensions.Logging.EventLog;
 using Microsoft.IdentityModel.Tokens;
-using Microsoft.OpenApi.Models;
+using Microsoft.OpenApi;
 using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 if (OperatingSystem.IsWindows())
 {
     builder.Host.UseWindowsService();
+    // Services report only warnings to the event log by default; the audit trail belongs there as well.
+    builder.Logging.AddFilter<EventLogLoggerProvider>(typeof(AuditFilter).FullName, LogLevel.Information);
 }
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.AddServerHeader = false;
+    // The largest valid request is a bulk assignment of a few hundred kilobytes.
+    options.Limits.MaxRequestBodySize = 1024 * 1024;
+    // A Kerberos ticket names every group of the user: up to 48,000 bytes, or 64,000 characters as text.
+    options.Limits.MaxRequestHeadersTotalSize = 80 * 1024;
+});
 
-var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()?
-    .Select(origin => origin.Trim())
-    .Where(origin => !string.IsNullOrWhiteSpace(origin))
-    .Distinct(StringComparer.OrdinalIgnoreCase)
-    .ToArray() ?? Array.Empty<string>();
+var origins = ClientOrigins.Split(builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? []);
 
 var defaultConnectionString = builder.Configuration.GetConnectionString("DefaultConnection")
     ?? throw new InvalidOperationException("ConnectionStrings:DefaultConnection is not configured.");
@@ -40,6 +47,10 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 builder.Services.AddScoped<IJwtTokenService, JwtTokenService>();
 builder.Services.AddScoped<IActiveDirectoryConfigurationService, ActiveDirectoryConfigurationService>();
 builder.Services.AddScoped<IActiveDirectoryService, ActiveDirectoryService>();
+var domainMembership = new WindowsDomainMembership();
+builder.Services.AddSingleton<IDomainMembership>(domainMembership);
+builder.Services.AddSingleton(new LoginThrottle(TimeProvider.System));
+builder.Services.AddScoped<DirectorySignInService>();
 builder.Services.AddScoped<UserAuthorizationService>();
 builder.Services.AddScoped<SessionTokenValidator>();
 builder.Services.AddSingleton<IRdpAvailabilityService, RdpAvailabilityService>();
@@ -58,7 +69,7 @@ if (OperatingSystem.IsWindows())
     dataProtection.ProtectKeysWithDpapi();
 }
 builder.Services.AddSignalR();
-builder.Services.AddControllers().AddJsonOptions(options =>
+builder.Services.AddControllers(options => options.Filters.Add<AuditFilter>()).AddJsonOptions(options =>
     options.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddRateLimiter(options =>
@@ -89,7 +100,7 @@ builder.Services.AddCors(options =>
 {
     options.AddPolicy("ClientOrigins", policy =>
     {
-        if (allowedOrigins.Length == 0)
+        if (origins.Allowed.Count == 0)
         {
             policy
                 .SetIsOriginAllowed(_ => false)
@@ -98,7 +109,7 @@ builder.Services.AddCors(options =>
             return;
         }
 
-        policy.WithOrigins(allowedOrigins)
+        policy.WithOrigins([.. origins.Allowed])
             .AllowAnyHeader()
             .AllowAnyMethod()
             .AllowCredentials();
@@ -117,13 +128,19 @@ if (!builder.Environment.IsDevelopment() && signingKey.StartsWith("Replace_This_
 }
 
 var authentication = builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme);
-if (builder.Configuration.GetValue<bool>("WindowsAuthentication:Enabled"))
+var windowsSso = WindowsSignIn.IsEnabled(builder.Configuration, domainMembership);
+if (windowsSso)
 {
     if (!OperatingSystem.IsWindows())
     {
         throw new InvalidOperationException("BeRDP Windows SSO requires a Windows backend.");
     }
-    authentication.AddNegotiate();
+    authentication.AddNegotiate(options =>
+    {
+        // The proxy shares its connections between people, so every request proves its own identity.
+        options.PersistKerberosCredentials = false;
+        options.PersistNtlmCredentials = false;
+    });
 }
 authentication.AddJwtBearer(options =>
     {
@@ -135,54 +152,14 @@ authentication.AddJwtBearer(options =>
             ValidAudience = jwtSection["Audience"],
             ValidateIssuerSigningKey = true,
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(signingKey)),
+            ValidAlgorithms = [SecurityAlgorithms.HmacSha256],
             ValidateLifetime = true,
             ClockSkew = TimeSpan.FromSeconds(30),
             NameClaimType = ClaimTypes.Name,
             RoleClaimType = ClaimTypes.Role
         };
 
-        options.Events = new JwtBearerEvents
-        {
-            OnTokenValidated = async context =>
-            {
-                var validator = context.HttpContext.RequestServices.GetRequiredService<SessionTokenValidator>();
-                if (context.Principal is null ||
-                    !await validator.ValidateAsync(context.Principal, context.HttpContext.RequestAborted))
-                {
-                    context.Fail("Oturum iptal edilmiş. Yeniden giriş yapın.");
-                }
-            },
-            OnMessageReceived = context =>
-            {
-                var accessToken = context.Request.Query["access_token"];
-                if (!string.IsNullOrWhiteSpace(accessToken) &&
-                    context.HttpContext.Request.Path.StartsWithSegments("/hubs/assignments"))
-                {
-                    context.Token = accessToken;
-                }
-
-                return Task.CompletedTask;
-            },
-            OnChallenge = async context =>
-            {
-                context.HandleResponse();
-                context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                await context.Response.WriteAsJsonAsync(new
-                {
-                    code = "session_expired",
-                    message = "Oturum geçersiz, iptal edilmiş veya süresi dolmuş. Lütfen yeniden giriş yapın."
-                });
-            },
-            OnForbidden = async context =>
-            {
-                context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                await context.Response.WriteAsJsonAsync(new
-                {
-                    code = "admin_required",
-                    message = "Bu işlem için yönetici yetkisi gerekiyor."
-                });
-            }
-        };
+        options.Events = new SessionEvents();
     });
 
 builder.Services.AddAuthorization(options =>
@@ -222,25 +199,25 @@ builder.Services.AddSwaggerGen(options =>
         BearerFormat = "JWT"
     });
 
-    options.AddSecurityRequirement(new OpenApiSecurityRequirement
+    options.AddSecurityRequirement(document => new OpenApiSecurityRequirement
     {
-        {
-            new OpenApiSecurityScheme
-            {
-                Reference = new OpenApiReference
-                {
-                    Type = ReferenceType.SecurityScheme,
-                    Id = "Bearer"
-                }
-            },
-            Array.Empty<string>()
-        }
+        [new OpenApiSecuritySchemeReference("Bearer", document)] = []
     });
 });
 
 var app = builder.Build();
+foreach (var origin in origins.Rejected)
+{
+    app.Logger.LogWarning("CORS origin {Origin} is ignored: only HTTPS addresses and this computer are accepted.", origin);
+}
+app.Logger.LogInformation("Windows SSO is {State}; server domain: {Domain}.",
+    windowsSso ? "on" : "off", domainMembership.DnsDomainName ?? "none");
 
-app.UseExceptionHandler();
+app.UseExceptionHandler(new ExceptionHandlerOptions
+{
+    // A request that is refused for its size or shape is the caller's error, not a server failure.
+    StatusCodeSelector = exception => exception is BadHttpRequestException refused ? refused.StatusCode : StatusCodes.Status500InternalServerError
+});
 app.Use(async (context, next) =>
 {
     context.Response.Headers["X-Content-Type-Options"] = "nosniff";
@@ -253,6 +230,13 @@ app.Use(async (context, next) =>
         return;
     }
     await next();
+});
+// The TLS proxy runs on this server, so only a loopback peer may name the real client, and only
+// the address the proxy itself added counts. Rate limits and the address list then see that client.
+app.UseForwardedHeaders(new ForwardedHeadersOptions
+{
+    ForwardedHeaders = ForwardedHeaders.XForwardedFor,
+    ForwardLimit = 1
 });
 app.UseCors("ClientOrigins");
 
@@ -292,6 +276,7 @@ if (allowedIpSet.Count > 0)
     });
 }
 
+app.Use((context, next) => WindowsSignIn.GuardAsync(context, () => next(context)));
 app.UseAuthentication();
 app.UseRateLimiter();
 app.UseAuthorization();
@@ -310,32 +295,10 @@ app.MapGet("/health", async Task<IResult> (AppDbContext dbContext, CancellationT
     .AllowAnonymous();
 
 app.MapGet("/download/client-setup", (IWebHostEnvironment env) =>
-{
-    var candidatePaths = new[]
-    {
-        Path.Combine(env.ContentRootPath, "installers", "BeRDP.Client.Setup.exe"),
-        Path.Combine(env.ContentRootPath, "dist", "installers", "BeRDP.Client.Setup.exe"),
-        Path.Combine(env.ContentRootPath, "..", "..", "dist", "installers", "BeRDP.Client.Setup.exe"),
-        Path.Combine(env.ContentRootPath, "..", "..", "dist", "staging", "installers", "BeRDP.Client.Setup.exe"),
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "BeRDP", "Server", "installers", "BeRDP.Client.Setup.exe"),
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "BeRDP", "installers", "BeRDP.Client.Setup.exe")
-    };
-
-    foreach (var path in candidatePaths)
-    {
-        try
-        {
-            var fullPath = Path.GetFullPath(path);
-            if (File.Exists(fullPath))
-            {
-                return Results.File(fullPath, contentType: "application/octet-stream", fileDownloadName: "BeRDP.Client.Setup.exe");
-            }
-        }
-        catch { }
-    }
-
-    return Results.NotFound(new { message = "İstemci kurulum dosyası (BeRDP.Client.Setup.exe) sunucuda bulunamadı." });
-}).AllowAnonymous();
+    ClientSetupFile.Find(env.ContentRootPath, env.IsDevelopment()) is { } path
+        ? Results.File(path, contentType: "application/octet-stream", fileDownloadName: ClientSetupFile.Name)
+        : Results.NotFound(new { message = "İstemci kurulum dosyası (BeRDP.Client.Setup.exe) sunucuda bulunamadı." }))
+    .AllowAnonymous();
 
 using (var scope = app.Services.CreateScope())
 {

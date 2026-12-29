@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+const string ConsoleService = "BeRdpAdminConsole";
 StreamWriter? log = null;
 try
 {
@@ -33,7 +34,7 @@ try
     var definitions = new[]
     {
         (Name: "BeRdpBackend", Folder: "Backend", Exe: "BeRdp.Backend.exe", Port: 5001, Display: "BeRDP Backend API"),
-        (Name: "BeRdpAdminConsole", Folder: "AdminConsole", Exe: "BeRdp.AdminConsole.exe", Port: 5173, Display: "BeRDP Admin Console")
+        (Name: ConsoleService, Folder: "AdminConsole", Exe: "BeRdp.AdminConsole.exe", Port: 5173, Display: "BeRDP Admin Console")
     };
     using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
     if (mode == "install")
@@ -46,8 +47,7 @@ try
     {
         using var service = FindService(definition.Name);
         if (service is null) continue;
-        var registeredPath = Microsoft.Win32.Registry.GetValue(
-            $@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\{definition.Name}", "ImagePath", null) as string;
+        var registeredPath = ServiceValue(definition.Name, "ImagePath");
         var expectedPath = Path.Combine(root, definition.Folder, definition.Exe);
         if (registeredPath is null ||
             !registeredPath.StartsWith($"\"{expectedPath}\"", StringComparison.OrdinalIgnoreCase))
@@ -65,6 +65,9 @@ try
         }
         if (mode == "uninstall") await Sc("delete", definition.Name);
     }
+    if (mode == "uninstall")
+        foreach (var source in definitions.Select(x => Path.GetFileNameWithoutExtension(x.Exe)))
+            if (EventLog.SourceExists(source)) EventLog.DeleteEventSource(source);
     if (mode == "install")
     {
         SaveConfiguration(root, sso);
@@ -73,11 +76,18 @@ try
             var folder = Path.Combine(root, definition.Folder);
             var binary = $"\"{Path.Combine(folder, definition.Exe)}\" --contentRoot \"{folder}\" --urls http://127.0.0.1:{definition.Port}";
             using var existing = FindService(definition.Name);
+            // Omitting obj/password preserves an existing custom service account.
+            string[] account = definition.Name == ConsoleService &&
+                ConsoleAccount(existing is null ? null : ServiceValue(definition.Name, "ObjectName")) is { } identity
+                    ? ["obj=", identity, "password=", ""]
+                    : [];
             if (existing is null)
-                await Sc("create", definition.Name, "binPath=", binary, "start=", "auto", "DisplayName=", definition.Display);
+                await Sc(["create", definition.Name, "binPath=", binary, "start=", "auto", "DisplayName=", definition.Display, .. account]);
             else
-                // Omitting obj/password preserves an existing custom service account.
-                await Sc("config", definition.Name, "binPath=", binary, "start=", "auto");
+                await Sc(["config", definition.Name, "binPath=", binary, "start=", "auto", .. account]);
+            // Registering the source needs administrator rights, which the services themselves no longer have to hold.
+            var source = Path.GetFileNameWithoutExtension(definition.Exe);
+            if (!EventLog.SourceExists(source)) EventLog.CreateEventSource(source, "Application");
             await Sc("failure", definition.Name, "reset=", "86400", "actions=", "restart/5000/restart/5000/restart/5000");
             await Sc("failureflag", definition.Name, "1");
             using var service = new ServiceController(definition.Name);
@@ -104,7 +114,7 @@ try
 }
 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or
     ArgumentException or KeyNotFoundException or JsonException or System.ComponentModel.Win32Exception or
-    System.ServiceProcess.TimeoutException)
+    System.Security.SecurityException or System.ServiceProcess.TimeoutException)
 {
     Console.Error.WriteLine(ex);
     log?.WriteLine($"FAILED: {ex}");
@@ -117,6 +127,9 @@ void Write(string message)
     Console.WriteLine(message);
     log?.WriteLine($"{DateTimeOffset.Now:O} {message}");
 }
+
+string? ServiceValue(string service, string name) => Microsoft.Win32.Registry.GetValue(
+    $@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\{service}", name, null) as string;
 
 ServiceController? FindService(string name)
 {
@@ -181,24 +194,22 @@ void SaveConfiguration(string root, string? sso, bool testMode = false)
     {
         var windows = settings["WindowsAuthentication"]?.AsObject() ?? new JsonObject();
         if (settings["WindowsAuthentication"] is null) settings["WindowsAuthentication"] = windows;
-        windows["Enabled"] = sso == "1";
+        windows["Mode"] = sso == "1" ? "On" : "Off";
+        windows.Remove("Enabled");
     }
     var cors = settings["Cors"]?.AsObject() ?? new JsonObject();
     if (settings["Cors"] is null) settings["Cors"] = cors;
-    var origins = cors["AllowedOrigins"]?.AsArray().Select(x =>
-        x?.GetValue<string>() ?? throw new InvalidOperationException("CORS origin cannot be null.")).ToHashSet(StringComparer.OrdinalIgnoreCase)
-        ?? new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-    origins.Add("http://localhost:5173");
-    origins.Add("http://127.0.0.1:5173");
-    origins.Add($"http://{Environment.MachineName}:5173");
-    try
+    var origins = (cors["AllowedOrigins"]?.AsArray() ?? []).Select(x =>
+        x?.GetValue<string>() ?? throw new InvalidOperationException("CORS origin cannot be null.")).ToList();
+    // Releases up to 1.8.0 added the server's own names over HTTP; the server no longer accepts them.
+    foreach (var origin in origins.Where(IsClearTextNetworkOrigin).ToList())
     {
-        var host = System.Net.Dns.GetHostEntry(Environment.MachineName);
-        origins.Add($"http://{host.HostName}:5173");
-        foreach (var ip in host.AddressList) origins.Add(new UriBuilder("http", ip.ToString(), 5173).Uri.GetLeftPart(UriPartial.Authority));
+        origins.Remove(origin);
+        Write("Removed clear-text origin: " + origin);
     }
-    catch (System.Net.Sockets.SocketException ex) { Write("WARNING: DNS discovery failed; configure CORS aliases manually: " + ex.Message); }
-    cors["AllowedOrigins"] = new JsonArray(origins.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
+    origins.AddRange(["http://localhost:5173", "http://127.0.0.1:5173"]);
+    cors["AllowedOrigins"] = new JsonArray(origins.Distinct(StringComparer.OrdinalIgnoreCase)
+        .Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
     var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
     var backup = path + ".setup-" + Guid.NewGuid().ToString("N") + ".bak";
     try
@@ -210,6 +221,16 @@ void SaveConfiguration(string root, string? sso, bool testMode = false)
     finally { if (File.Exists(temporary)) File.Delete(temporary); }
 }
 
+bool IsClearTextNetworkOrigin(string origin) =>
+    Uri.TryCreate(origin, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttp && !uri.IsLoopback;
+
+// The console only serves files, so it does not need the rights of the operating system.
+// Null keeps an account that the administrator chose.
+string? ConsoleAccount(string? registered) =>
+    string.IsNullOrEmpty(registered) || registered.Equals("LocalSystem", StringComparison.OrdinalIgnoreCase)
+        ? @"NT AUTHORITY\LocalService"
+        : null;
+
 void RunConfigurationTests()
 {
     var root = Path.Combine(Path.GetTempPath(), "BeRdp-ServiceSetupTests-" + Guid.NewGuid().ToString("N"));
@@ -218,21 +239,24 @@ void RunConfigurationTests()
     try
     {
         var path = Path.Combine(backend, "appsettings.json");
-        const string original = """{"ConnectionStrings":{"DefaultConnection":"Data Source=berdp.db"},"Jwt":{"Key":"existing-key-more-than-thirty-two-bytes"},"Custom":{"Value":"preserve"},"BrowserRdp":{"JsonSecretKey":"test-only-preserved-key"}}""";
+        const string original = """{"ConnectionStrings":{"DefaultConnection":"Data Source=berdp.db"},"Jwt":{"Key":"existing-key-more-than-thirty-two-bytes"},"Custom":{"Value":"preserve"},"BrowserRdp":{"JsonSecretKey":"test-only-preserved-key"},"WindowsAuthentication":{"Enabled":false},"Cors":{"AllowedOrigins":["https://berdp.example.test","http://OLDSERVER:5173","http://192.0.2.5:5173"]}}""";
         File.WriteAllText(path, original);
         SaveConfiguration(root, "1", true);
         var saved = JsonNode.Parse(File.ReadAllText(path))!;
         if (saved["Custom"]!["Value"]!.GetValue<string>() != "preserve" ||
             saved["BrowserRdp"]!["JsonSecretKey"]!.GetValue<string>() != "test-only-preserved-key" ||
-            !saved["WindowsAuthentication"]!["Enabled"]!.GetValue<bool>())
+            SsoMode(saved) != "On" || saved["WindowsAuthentication"]!["Enabled"] is not null)
             throw new InvalidOperationException("Configuration preservation/SSO test failed.");
+        var origins = saved["Cors"]!["AllowedOrigins"]!.AsArray().Select(x => x!.GetValue<string>()).ToArray();
+        if (!origins.SequenceEqual(["https://berdp.example.test", "http://localhost:5173", "http://127.0.0.1:5173"]))
+            throw new InvalidOperationException("Clear-text network origins must be removed: " + string.Join(", ", origins));
         var backup = Directory.GetFiles(backend, "*.bak").Single();
         if (File.ReadAllText(backup) != original) throw new InvalidOperationException("Exact backup test failed.");
         SaveConfiguration(root, null, true);
-        if (!JsonNode.Parse(File.ReadAllText(path))!["WindowsAuthentication"]!["Enabled"]!.GetValue<bool>())
+        if (SsoMode(JsonNode.Parse(File.ReadAllText(path))!) != "On")
             throw new InvalidOperationException("Upgrade SSO preservation test failed.");
         SaveConfiguration(root, "0", true);
-        if (JsonNode.Parse(File.ReadAllText(path))!["WindowsAuthentication"]!["Enabled"]!.GetValue<bool>() ||
+        if (SsoMode(JsonNode.Parse(File.ReadAllText(path))!) != "Off" ||
             Directory.GetFiles(backend, "*.tmp").Length != 0 || Directory.GetFiles(backend, "*.bak").Length != 3)
             throw new InvalidOperationException("SSO disable or temporary file cleanup test failed.");
         var previous = File.ReadAllBytes(path);
@@ -246,7 +270,13 @@ void RunConfigurationTests()
         }
         if (!File.ReadAllBytes(path).SequenceEqual(previous) || Directory.GetFiles(backend, "*.tmp").Length != 0)
             throw new InvalidOperationException("Locked-file failure modified settings or leaked temporary files.");
-        Write("SUCCESS: native configuration replacement, backup, preservation, SSO and locked-file checks passed.");
+        if (ConsoleAccount(null) != @"NT AUTHORITY\LocalService" || ConsoleAccount("LocalSystem") != @"NT AUTHORITY\LocalService" ||
+            ConsoleAccount(@"CORP\svc-berdp") is not null)
+            throw new InvalidOperationException("The console must leave LocalSystem but keep an account chosen by the administrator.");
+        Write("SUCCESS: native configuration replacement, backup, preservation, SSO, origin, account and locked-file checks passed.");
     }
     finally { Directory.Delete(root, recursive: true); }
+
+    static string? SsoMode(JsonNode settings) => settings["WindowsAuthentication"]?["Mode"]?.GetValue<string>();
 }
+

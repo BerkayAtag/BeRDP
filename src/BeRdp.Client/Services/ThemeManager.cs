@@ -17,6 +17,9 @@ public static class ThemeManager
 
     public static AppTheme CurrentTheme { get; private set; } = AppTheme.Dark;
 
+    /// <summary>The label of the button that switches the theme.</summary>
+    public static string OtherThemeName => CurrentTheme == AppTheme.Dark ? "Açık tema" : "Koyu tema";
+
     public static event Action? ThemeChanged;
 
     public static void Initialize()

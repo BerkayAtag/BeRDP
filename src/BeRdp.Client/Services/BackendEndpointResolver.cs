@@ -92,7 +92,8 @@ public static partial class BackendEndpointResolver
             return null;
         }
 
-        var backend = BackendAddressStore.Validate(raw);
+        // Behind the documented proxy the console names only the path of the API.
+        var backend = BackendAddressStore.Validate(raw.StartsWith('/') ? new Uri(configured, raw).AbsoluteUri : raw);
 
         // Older consoles always report localhost. When the client reached the
         // portal through a real host name or IP, keep that host for the API.

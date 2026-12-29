@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="BeRDP: Windows masaüstlerine merkezi, ajan gerektirmeyen RDP erişimi. Makine, kullanıcı ve Active Directory grup atamalarını tek konsoldan yönetin.">
+<meta name="description" content="BeRDP: Windows masaüstlerine merkezi, ajan gerektirmeyen RDP erişimi. Kullanıcılar Windows hesabıyla girer; makine, kullanıcı ve Active Directory grup atamaları tek konsoldan yönetilir.">
 <meta name="color-scheme" content="light dark">
 <meta property="og:title" content="BeRDP — Masaüstlerine tek noktadan erişim">
-<meta property="og:description" content="Makine ve erişim atamalarını tek konsolda yönetin; kullanıcılar Windows'un kendi RDP istemcisiyle bağlansın.">
+<meta property="og:description" content="Makine ve erişim atamalarını tek konsolda yönetin; kullanıcılar Windows hesabıyla girip tek tıkla bağlansın.">
 <meta property="og:image" content="https://berkayatag.github.io/BeRDP/ui/machines.png">
 <title>BeRDP — Masaüstlerine tek noktadan erişim</title>
 <link rel="icon" type="image/png" href="assets/berdp-logo.png">
-<link rel="stylesheet" href="site.css?v=1.8.0">
+<link rel="stylesheet" href="site.css?v=1.9.0">
 <script>
   // Varsayılan aydınlık tema; ziyaretçinin seçimi bu tarayıcıda hatırlanır.
   // Sayfa boyanmadan önce uygulanır, böylece tema geçişinde yanıp sönme olmaz.
@@ -41,9 +41,9 @@
 <main id="main">
   <section class="hero">
     <div class="hero-copy">
-      <p class="eyebrow">Sürüm 1.8.0 · Windows x64</p>
+      <p class="eyebrow">Sürüm 1.9.0 · <span lang="en">Windows</span> x64</p>
       <h1>Çalışma alanınız,<br><em>bir bağlantı uzağınızda.</em></h1>
-      <p class="lead">BeRDP, kurumunuzdaki Windows masaüstlerini, kullanıcıları ve Active Directory grup atamalarını tek konsoldan yönetir. Kullanıcılar Windows'un kendi Uzak Masaüstü istemcisiyle bağlanır; hedef makinelere ajan kurmanız gerekmez.</p>
+      <p class="lead">BeRDP, kurumunuzdaki Windows masaüstlerini, kullanıcıları ve Active Directory grup atamalarını tek konsoldan yönetir. Kullanıcılar Windows hesabıyla girer ve makinelerine tek tıkla bağlanır; hedef makinelere ajan kurmanız gerekmez.</p>
       <div class="actions">
         <a class="button" href="#indir">Kurulum dosyalarını indir <span aria-hidden="true">↓</span></a>
         <a class="link" href="https://github.com/BerkayAtag/BeRDP#readme">Belgeleri incele →</a>
@@ -56,7 +56,7 @@
       </ul>
     </div>
     <figure class="hero-shot">
-      <img src="ui/machines.png" data-light-src="ui/machines.png" data-dark-src="ui/machines-dark.png" alt="BeRDP yönetim konsolu: makine tanımlama, AD grubu ve kişi bazlı erişim seçimi, RDP erişilebilirlik durumlu makine listesi" width="1440" height="900">
+      <img src="ui/machines.png" data-light-src="ui/machines.png" data-dark-src="ui/machines-dark.png" alt="BeRDP yönetim konsolu: makineler, bağlanabilen kişi ve AD grupları, erişilebilirlik durumu" width="1200" height="750">
       <figcaption>Gerçek uygulama ekranı · sentetik demo verisi</figcaption>
     </figure>
   </section>
@@ -74,23 +74,23 @@
       </article>
       <article>
         <span class="num">02</span>
-        <h3>Windows ile doğal bağlantı</h3>
-        <p>İstemci yerleşik <code>mstsc</code> ile bağlanır: çoklu ekran, çözünürlük ve yerel kaynak seçimi. Windows'un güvenlik uyarıları korunur.</p>
+        <h3>Windows hesabıyla giriş</h3>
+        <p>Domain'e bağlı bilgisayarda uygulama açılır açılmaz Windows hesabıyla giriş yapar (Kerberos). Domain kendiliğinden bulunur; AD grubuyla yetki verilenleri tek tek eklemeniz gerekmez.</p>
       </article>
       <article>
         <span class="num">03</span>
-        <h3>Active Directory ve SSO</h3>
-        <p>AD kullanıcılarını ve gruplarını konsoldan arayıp ekleyin. Kerberos ortamında Windows oturumuyla tek tıkla giriş.</p>
+        <h3>Tek tıkla uzak masaüstü</h3>
+        <p>Grup İlkesi izin veriyorsa Windows oturumu kullanılır. Vermiyorsa parola bir kez sorulur, Windows Kimlik Bilgileri Yöneticisi'nde saklanır ve sonraki bağlantılarda BeRDP girer.</p>
       </article>
       <article>
         <span class="num">04</span>
-        <h3>Rol tabanlı konsol</h3>
-        <p>Tam yetkili yönetici, salt okunur konsol ve yalnız masaüstü kullanıcısı. AD grubuyla yönetici yetkisi verin; yetki değişikliği bir sonraki istekte geçerlidir.</p>
+        <h3>Üç sayfalık konsol</h3>
+        <p>Makineler, Kullanıcılar ve Ayarlar. Makine için adresi ve bağlanacak kişileri, kişi için tek bir yetkiyi seçersiniz. Değişiklik bir sonraki istekte geçerlidir.</p>
       </article>
       <article>
         <span class="num">05</span>
         <h3>Güvenli varsayılanlar</h3>
-        <p>Varsayılan parola veya demo hesap yok. Servisler yalnız loopback dinler, uzak erişim HTTPS ister, anahtarlar DPAPI ile korunur.</p>
+        <p>Varsayılan parola veya demo hesap yok. Servisler yalnız loopback dinler, uzak erişim HTTPS ister, anahtarlar DPAPI ile korunur. Girişler ve yetki değişiklikleri Windows olay günlüğüne yazılır.</p>
       </article>
       <article>
         <span class="num">06</span>
@@ -102,15 +102,15 @@
 
   <section id="ekranlar" class="section">
     <div class="section-head">
-      <p class="eyebrow">Güncel tasarım</p>
+      <p class="eyebrow">Ekranlar</p>
       <h2>Aydınlık ya da karanlık,<br>sade ve okunaklı.</h2>
     </div>
     <div class="gallery">
-      <figure class="wide"><img src="ui/authorization.png" data-light-src="ui/authorization.png" data-dark-src="ui/authorization-dark.png" alt="Yetkilendirme ekranı: kişisel ve AD grup bazlı yönetici yetkileri" loading="lazy" width="1440" height="900"><figcaption>Yetkilendirme — tam yetkili yönetici, salt okunur konsol ve AD grup bazlı yönetici yetkisi.</figcaption></figure>
-      <figure><img src="ui/overview.png" data-light-src="ui/overview.png" data-dark-src="ui/overview-dark.png" alt="Genel bakış: kullanıcı, makine, yönetici AD grubu ve AD durumu sayaçları" loading="lazy" width="1440" height="900"><figcaption>Genel bakış</figcaption></figure>
-      <figure><img src="ui/machines-dark.png" data-light-src="ui/machines-dark.png" data-dark-src="ui/machines.png" data-light-alt="Koyu temada yönetim konsolu" data-dark-alt="Aydınlık temada yönetim konsolu" alt="Koyu temada yönetim konsolu" loading="lazy" width="1440" height="900"><figcaption data-light-text="Konsolda koyu tema" data-dark-text="Konsolda aydınlık tema">Konsolda koyu tema</figcaption></figure>
-      <figure><img src="ui/users.png" data-light-src="ui/users.png" data-dark-src="ui/users-dark.png" alt="Domain kullanıcıları listesi" loading="lazy" width="1440" height="900"><figcaption>Domain kullanıcıları</figcaption></figure>
-      <figure><img src="ui/login.png" data-light-src="ui/login.png" data-dark-src="ui/login-dark.png" alt="Windows oturumu veya parola ile giriş ekranı" loading="lazy" width="1440" height="900"><figcaption>Giriş: Windows oturumu veya parola</figcaption></figure>
+      <figure class="wide"><img src="ui/client-machines.png" data-light-src="ui/client-machines.png" data-dark-src="ui/client-machines-dark.png" alt="Masaüstü uygulaması: kullanıcıya atanmış makineler, durumları ve Bağlan düğmeleri" loading="lazy" width="986" height="452"><figcaption>Masaüstü uygulaması: kullanıcı yalnız kendi makinelerini görür ve tek tıkla bağlanır.</figcaption></figure>
+      <figure class="window"><img src="ui/client-login.png" data-light-src="ui/client-login.png" data-dark-src="ui/client-login-dark.png" alt="Masaüstü uygulaması açılışta Windows hesabıyla giriş yapıyor" loading="lazy" width="424" height="328"><figcaption>Açılışta Windows hesabıyla kendiliğinden giriş</figcaption></figure>
+      <figure class="window"><img src="ui/client-password.png" data-light-src="ui/client-password.png" data-dark-src="ui/client-password-dark.png" alt="İlk bağlantıda Windows parolasını soran pencere" loading="lazy" width="424" height="367"><figcaption>Gerekirse parola yalnız ilk bağlantıda sorulur</figcaption></figure>
+      <figure><img src="ui/machine-form.png" data-light-src="ui/machine-form.png" data-dark-src="ui/machine-form-dark.png" alt="Konsolda makine penceresi: adres ve bağlanabilecek kişi ve gruplar" loading="lazy" width="1200" height="750"><figcaption>Konsolda makine: adres ve bağlanabilecek kişiler</figcaption></figure>
+      <figure><img src="ui/users.png" data-light-src="ui/users.png" data-dark-src="ui/users-dark.png" alt="Konsolda kullanıcılar, son girişleri ve yetkileri" loading="lazy" width="1200" height="750"><figcaption>Konsolda kullanıcılar ve yetkileri</figcaption></figure>
     </div>
   </section>
 
@@ -122,15 +122,15 @@
     </div>
     <ol class="steps">
       <li><strong>Sunucuyu kurun.</strong><p><code>BeRDP.Server.Setup.exe</code> dosyasını çift tıklayın, ilk yönetici kullanıcı adı ve parolasını girip <em>Kur</em>'a basın. Kurulum bitince yönetim konsolu açılır.</p></li>
-      <li><strong>Erişimi tanımlayın.</strong><p>Konsolda makineleri ekleyin; kişileri veya AD gruplarını atayın. Kurumsal kullanım için servisleri kendi sertifikanızla HTTPS reverse proxy arkasında yayınlayın.</p></li>
+      <li><strong>Erişimi tanımlayın.</strong><p>Konsolda makinenin adresini yazın, bağlanacak kişileri veya AD gruplarını seçin. Kurumsal kullanım için servisleri kendi sertifikanızla HTTPS reverse proxy arkasında yayınlayın.</p></li>
       <li><strong>İstemciyi dağıtın.</strong><p><code>BeRDP.Client.Setup.exe</code> sunucu adresini sorar; sessiz dağıtım için <code>/VERYSILENT /BACKENDURL="https://berdp.example.test/api"</code> kullanın.</p></li>
     </ol>
   </section>
 
   <section id="indir" class="section download">
     <div>
-      <h2>BeRDP 1.8.0</h2>
-      <p class="muted">Windows kimlik ekranı, isteğe bağlı Remote Credential Guard ve GPO değerlerine yazmayan istemci kurulumu. Sunucu ve istemci paketleri SHA-256 özetleriyle. Paketler temiz Windows ortamında kurulum, yeniden kurulum ve kaldırma testinden geçtikten sonra yayımlanır.</p>
+      <h2>BeRDP 1.9.0</h2>
+      <p class="muted">Windows hesabıyla giriş, RDP parolasını giren modül, üç sayfalık konsol ve güvenlik düzeltmeleri. Sunucu ve istemci paketleri SHA-256 özetleriyle. Paketler temiz Windows ortamında kurulum, yeniden kurulum ve kaldırma testinden geçtikten sonra yayımlanır.</p>
       <p class="note">Kurulum dosyaları Authenticode ile imzalı değildir; SmartScreen uyarısında "Ek bilgi → Yine de çalıştır" seçin. Kurum dağıtımında kendi kod imzalama sertifikanızı kullanın.</p>
     </div>
     <div class="download-links">

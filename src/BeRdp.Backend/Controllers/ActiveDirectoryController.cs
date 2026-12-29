@@ -35,11 +35,15 @@ public class ActiveDirectoryController(
         }
 
         var current = await activeDirectoryConfigurationService.GetAsync(cancellationToken);
+        if (NeedsBindPasswordAgain(request, current))
+        {
+            return BadRequest(new { message = BindPasswordRequired });
+        }
         var newConfiguration = BuildConfiguration(request, current.BindPassword);
         if (newConfiguration.Enabled && !newConfiguration.UseMachineCredentials &&
             string.IsNullOrEmpty(newConfiguration.BindPassword))
         {
-            return BadRequest(new { message = "Bind parolası zorunludur." });
+            return BadRequest(new { message = "Bağlantı parolasını yazın." });
         }
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
@@ -63,6 +67,10 @@ public class ActiveDirectoryController(
         }
 
         var current = await activeDirectoryConfigurationService.GetAsync(cancellationToken);
+        if (NeedsBindPasswordAgain(request, current))
+        {
+            return BadRequest(new { message = BindPasswordRequired });
+        }
         var configuration = BuildConfiguration(request, current.BindPassword);
         configuration.Enabled = true;
 
@@ -148,6 +156,26 @@ public class ActiveDirectoryController(
         }
     }
 
+    private const string BindPasswordRequired =
+        "Domain, LDAP sunucusu veya bağlantı kullanıcısı değiştiği için bağlantı parolasını yeniden yazın.";
+
+    /// <summary>
+    /// The stored password belongs to one user at one server. Without this rule, an administrator
+    /// session could make BeRDP present it to a server of someone else's choice.
+    /// </summary>
+    private static bool NeedsBindPasswordAgain(UpsertActiveDirectoryConfigRequest request, ActiveDirectoryConfiguration current)
+    {
+        if (request.UseMachineCredentials || request.BindPassword is not null || string.IsNullOrEmpty(current.BindPassword))
+        {
+            return false;
+        }
+        static bool Same(string? left, string? right) =>
+            string.Equals(left?.Trim() ?? string.Empty, right?.Trim() ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+        return !Same(request.DomainName, current.DomainName) || !Same(request.BindUsername, current.BindUsername) ||
+            !Same(ActiveDirectoryLdapPath.Resolve(request.DomainName ?? string.Empty, request.LdapContainer).Server,
+                ActiveDirectoryLdapPath.Resolve(current.DomainName, current.LdapContainer).Server);
+    }
+
     private static ActiveDirectoryConfigResponse ToResponse(ActiveDirectoryConfiguration configuration)
     {
         return new ActiveDirectoryConfigResponse
@@ -157,7 +185,8 @@ public class ActiveDirectoryController(
             LdapContainer = configuration.LdapContainer,
             UseMachineCredentials = configuration.UseMachineCredentials,
             BindUsername = configuration.BindUsername,
-            HasBindPassword = !string.IsNullOrEmpty(configuration.BindPassword)
+            HasBindPassword = !string.IsNullOrEmpty(configuration.BindPassword),
+            IsDetected = configuration.IsDetected
         };
     }
 
@@ -202,7 +231,7 @@ public class ActiveDirectoryController(
         if ((request.Enabled || requireEnabled) &&
             !request.UseMachineCredentials && string.IsNullOrWhiteSpace(request.BindUsername))
         {
-            return "Makine hesabı kullanılmıyorsa bind kullanıcı adı zorunludur.";
+            return "Bağlantı kullanıcısını yazın veya bu sunucunun kendi hesabını seçin.";
         }
 
         return null;

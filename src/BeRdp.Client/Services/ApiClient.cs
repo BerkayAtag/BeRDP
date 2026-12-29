@@ -4,23 +4,29 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BeRdp.Client.Models;
+using BeRdp.Client.RdpSignIn;
 
 namespace BeRdp.Client.Services;
 
-public sealed class ApiException(HttpStatusCode statusCode, string message) : InvalidOperationException(message)
+public sealed class ApiException(HttpStatusCode statusCode, string message, string? code = null) : InvalidOperationException(message)
 {
     public HttpStatusCode StatusCode { get; } = statusCode;
+    public string? Code { get; } = code;
 }
 
 public sealed class ApiClient : IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
     private readonly HttpClient _httpClient;
+    private readonly Func<string, CancellationToken, Task<byte[]>> _createWindowsTicket;
     public Uri BaseAddress => _httpClient.BaseAddress!;
 
-    public ApiClient(string baseUrl)
+    public ApiClient(string baseUrl) : this(baseUrl, new HttpClientHandler { AllowAutoRedirect = false }, WindowsSso.CreateTicketAsync) { }
+
+    public ApiClient(string baseUrl, HttpMessageHandler handler, Func<string, CancellationToken, Task<byte[]>> createWindowsTicket)
     {
-        _httpClient = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
+        _createWindowsTicket = createWindowsTicket;
+        _httpClient = new HttpClient(handler)
         {
             BaseAddress = BackendAddressStore.Validate(baseUrl),
             Timeout = TimeSpan.FromSeconds(30)
@@ -41,27 +47,21 @@ public sealed class ApiClient : IDisposable
 
     public async Task<LoginResponse> LoginWithWindowsAsync(CancellationToken cancellationToken = default)
     {
-        using var handler = new HttpClientHandler
+        var ticket = await _createWindowsTicket(BaseAddress.Host, cancellationToken);
+        if (!WindowsSso.IsKerberos(ticket))
         {
-            UseDefaultCredentials = true,
-            AllowAutoRedirect = false
-        };
-        using var windowsClient = new HttpClient(handler)
-        {
-            BaseAddress = BaseAddress,
-            Timeout = TimeSpan.FromSeconds(30)
-        };
-        using var response = await windowsClient.PostAsync("login/windows", null, cancellationToken);
-        if (response.StatusCode == HttpStatusCode.Unauthorized)
-        {
-            throw new ApiException(response.StatusCode,
-                "Windows SSO doğrulanamadı. Domain oturumu, sunucu DNS/SPN ve Windows Authentication ayarlarını kontrol edin.");
+            throw new InvalidOperationException(
+                "Windows hesabınızla otomatik giriş yapılamadı, çünkü Kerberos bileti alınamadı. Şirket ağına veya VPN'e bağlı olduğunuzu kontrol edin.");
         }
 
+        // The ticket is sent once. The client has no credentials to answer a challenge, so it cannot be talked into NTLM.
+        using var request = new HttpRequestMessage(HttpMethod.Post, "login/windows");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Negotiate", Convert.ToBase64String(ticket));
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
         var result = await ReadResponse<LoginResponse>(response, cancellationToken);
         if (result.UserId == Guid.Empty || string.IsNullOrEmpty(result.Token) || !result.IsActiveDirectoryUser)
         {
-            throw new InvalidOperationException("Sunucu geçerli bir AD SSO oturumu döndürmedi.");
+            throw new InvalidOperationException("Sunucu geçerli bir Windows oturumu döndürmedi.");
         }
         return result;
     }
@@ -96,14 +96,30 @@ public sealed class ApiClient : IDisposable
         return await ReadResponse<MachineDto>(response, cancellationToken);
     }
 
+    /// <summary>Returns null if the server cannot tell, because it is an older release or cannot reach the directory.</summary>
+    public async Task<RdpAccount?> GetRdpAccountAsync(string token, CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "account/rdp-sign-in");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.ServiceUnavailable) return null;
+        return await ReadResponse<RdpAccount>(response, cancellationToken);
+    }
+
+    /// <summary>Fails if the user's own Windows password is wrong. The server checks it, but does not keep it.</summary>
+    public async Task VerifyRdpPasswordAsync(string password, string token, CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "account/rdp-sign-in/verify") { Content = JsonContent.Create(new { password }) };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        // An older release has no such check. Windows itself then finds a wrong password.
+        if (response.StatusCode != HttpStatusCode.NotFound) await EnsureSuccessAsync(response, cancellationToken);
+    }
+
     private static async Task<T> ReadResponse<T>(HttpResponseMessage response, CancellationToken cancellationToken)
     {
+        await EnsureSuccessAsync(response, cancellationToken);
         var payload = await response.Content.ReadAsStringAsync(cancellationToken);
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new ApiException(response.StatusCode, ReadErrorMessage(payload, response.StatusCode));
-        }
-
         try
         {
             return JsonSerializer.Deserialize<T>(payload, JsonOptions) ??
@@ -115,32 +131,28 @@ public sealed class ApiClient : IDisposable
         }
     }
 
-    private static string ReadErrorMessage(string payload, HttpStatusCode statusCode)
+    private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
-        if (!string.IsNullOrWhiteSpace(payload))
-        {
-            try
-            {
-                using var document = JsonDocument.Parse(payload);
-                if (document.RootElement.ValueKind == JsonValueKind.Object)
-                {
-                    foreach (var field in new[] { "message", "detail", "title" })
-                    {
-                        if (document.RootElement.TryGetProperty(field, out var node) &&
-                            node.ValueKind == JsonValueKind.String && !string.IsNullOrEmpty(node.GetString()))
-                        {
-                            return node.GetString()!;
-                        }
-                    }
-                }
-            }
-            catch (JsonException)
-            {
-                return BuildStatusMessage(statusCode, "Sunucu logunu kontrol edin.");
-            }
-        }
+        if (response.IsSuccessStatusCode) return;
+        var (message, code) = ReadError(await response.Content.ReadAsStringAsync(cancellationToken), response.StatusCode);
+        throw new ApiException(response.StatusCode, message, code);
+    }
 
-        return BuildStatusMessage(statusCode, null);
+    private static (string Message, string? Code) ReadError(string payload, HttpStatusCode statusCode)
+    {
+        if (string.IsNullOrWhiteSpace(payload)) return (BuildStatusMessage(statusCode, null), null);
+        try
+        {
+            using var document = JsonDocument.Parse(payload);
+            var root = document.RootElement;
+            string? Text(string name) => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var node) &&
+                node.ValueKind == JsonValueKind.String && node.GetString() is { Length: > 0 } text ? text : null;
+            return (Text("message") ?? Text("detail") ?? Text("title") ?? BuildStatusMessage(statusCode, null), Text("code"));
+        }
+        catch (JsonException)
+        {
+            return (BuildStatusMessage(statusCode, "Sunucu logunu kontrol edin."), null);
+        }
     }
 
     private static string BuildStatusMessage(HttpStatusCode statusCode, string? suffix)

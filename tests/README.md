@@ -1,21 +1,36 @@
 # Tests
 
-Windows + .NET 10 SDK:
+Everything below runs on Windows with the .NET 10 SDK. The **Validate BeRDP** workflow runs the first four on every pull request.
+
+| What | Command |
+|---|---|
+| Regression checks: server, directory sign-in, desktop client and its windows, RDP sign-in | `dotnet run --project tests/BeRdp.Regression -c Release` |
+| Setup helper self-test | `dotnet run --project src/BeRdp.ServiceSetup -c Release -- --self-test` |
+| Real API, console in a browser and all console checks | `node tests/Smoke.Web.cjs` |
+| Real installation, reinstallation and removal | `tests/Smoke.Installers.ps1`, only on a disposable GitHub-hosted runner |
+| HTTPS in a Linux container | `pwsh -NoProfile -File tests/Smoke.Docker.ps1` |
+
+Add `-- client` to the first command to run only the desktop client checks.
+
+## Browser checks
+
+`Smoke.Web.cjs` builds nothing. Build `src/BeRdp.Backend` and `src/BeRdp.AdminConsole` in Release first.
+
+Install Playwright outside the repository, set `NODE_PATH` to its `node_modules`, and optionally set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to an installed Edge or Chrome. The script needs ports 5501 and 5517. It uses random credentials and a temporary database, stops the processes it started and leaves its screenshots in the temporary folder. `AdminConsole.Regression.js` holds the console checks and is loaded by it.
+
+## Pictures for the documentation
 
 ```powershell
-dotnet run --project tests/BeRdp.Regression -c Release
-dotnet run --project src/BeRdp.ServiceSetup -c Release -- --self-test
-dotnet build src/BeRdp.AdminConsole -c Release
+node tests/Screenshots.Web.cjs                                             # console
+dotnet run --project tests/BeRdp.Regression -c Release -- pictures docs/ui  # desktop client
 ```
 
-Live API/browser checks use Playwright installed outside production projects. Install Playwright in a temporary QA directory, set NODE_PATH to its node_modules, and optionally set PLAYWRIGHT_CHROMIUM_EXECUTABLE to an approved Edge/Chrome executable. Then run `node tests/Smoke.Web.cjs`. It requires ports 5501 and 5517, generates random credentials, creates a temporary database and terminates its server processes. Its screenshots stay in that temporary folder. Temporary test databases remain under the OS temp folder, outside release artifacts.
+Both draw the real screens in light and dark, filled with a made-up company.
 
-`DemoFixture.cs` is test-only; it must never be linked into backend production code. Historical tests use synthetic identities; their credentials are not valid product credentials.
+## Limits
 
-Old PowerShell smoke scripts describe legacy deployments and are not the release acceptance gate; use the .NET runner and Smoke.Web.cjs for 1.8.0. See docs/VALIDATION.md for environment-dependent test gaps.
-
-`node tests/Screenshots.Web.cjs` uses the same Playwright setup to regenerate the light/dark product screenshots in `docs/ui` from a temporary database with synthetic users and machines.
-
-Docker Desktop Linux containers, PowerShell 7 and Python 3: `pwsh -NoProfile -File tests/Smoke.Docker.ps1`. This checks real HTTPS certificate/hostname validation, remote HTTP rejection, authentication and an empty fresh database. It does not test Windows setup, WPF or Active Directory.
-
-`Smoke.Installers.ps1` yalnız GitHub-hosted disposable Windows runner üzerinde çalışır; mevcut kurulum bulursa durur. Gerçek install/reinstall/uninstall, loopback sağlık, setup sihirbazının kullandığı ilk yönetici oluşturma yolu ve appwiz Publisher/simge değerlerini doğrular. Kişisel bilgisayarda çalıştırılmaz.
+- No test uses a real Active Directory, Kerberos, Group Policy, Remote Credential Guard or RDP host. `FakeDirectory.cs` stands in for the directory. See [the validation record](../docs/VALIDATION.md).
+- `Smoke.Installers.ps1` stops if it finds an existing BeRDP installation. Do not run it on your own computer.
+- `Smoke.Docker.ps1` needs Docker with Linux containers, PowerShell 7 and Python 3. It does not cover Windows setup, the desktop client or Active Directory.
+- `DemoFixture.cs` contains synthetic accounts for the tests. Never link it into production code.
+- `Invoke-BugfixSmokeTests.ps1` and `Invoke-ServerConfigurationTests.ps1` describe legacy deployments and are not part of the release checks.

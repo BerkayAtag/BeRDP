@@ -2,25 +2,32 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Media;
 using BeRdp.Client.Models;
+using BeRdp.Client.RdpSignIn;
 using BeRdp.Client.Services;
 
 namespace BeRdp.Client.Views;
 
-public partial class RdpLocalResourcesWindow : Window
+/// <summary>The account that BeRDP enters for a machine. A change takes effect at once, not when the window is saved.</summary>
+/// <param name="Username">Null if no password is saved.</param>
+/// <param name="Change">Asks for another account on top of the given window.</param>
+public sealed record SavedAccount(Func<string?> Username, Func<Window, Task> Change, Action Forget);
+
+public partial class MachineSettingsWindow : Window
 {
+    private readonly SavedAccount _account;
     private readonly List<string> _selectionOrder = [];
     private bool _displayReady;
     public MachineRdpLocalResourceOptions SelectedOptions { get; private set; }
     public ObservableCollection<RdpMonitorViewModel> Monitors { get; } = [];
 
-    public RdpLocalResourcesWindow(string machineName, MachineRdpLocalResourceOptions initialOptions)
+    public MachineSettingsWindow(string machineName, MachineRdpLocalResourceOptions initialOptions, SavedAccount account)
     {
         InitializeComponent();
+        _account = account;
         SelectedOptions = initialOptions.Clone();
         DataContext = this;
-        MachineTitleText.Text = $"Makine Ayarları - {machineName}";
+        MachineTitleText.Text = machineName;
         var active = MonitorCatalog.GetActiveMonitors();
         var devices = SelectedOptions.SelectedMonitorDevices ?? [];
         var savedIds = SelectedOptions.SelectedMonitorIds ?? [];
@@ -28,9 +35,9 @@ public partial class RdpLocalResourcesWindow : Window
             string.Equals(device, monitor.DeviceName, StringComparison.OrdinalIgnoreCase))));
         foreach (var monitor in active)
         {
-            monitor.IsSelected = devices.Count > 0
+            monitor.IsSelected = active.Count == 1 || (devices.Count > 0
                 ? _selectionOrder.Contains(monitor.DeviceName, StringComparer.OrdinalIgnoreCase)
-                : savedIds.Count > 0 ? savedIds.Contains(monitor.Id) : monitor.IsPrimary;
+                : savedIds.Count > 0 ? savedIds.Contains(monitor.Id) : monitor.IsPrimary);
             if (monitor.IsSelected && !_selectionOrder.Contains(monitor.DeviceName))
             {
                 _selectionOrder.Add(monitor.DeviceName);
@@ -38,6 +45,7 @@ public partial class RdpLocalResourcesWindow : Window
             monitor.PropertyChanged += Monitor_OnPropertyChanged;
             Monitors.Add(monitor);
         }
+        MonitorsPanel.Visibility = Monitors.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         UseAllMonitorsCheckBox.IsChecked = SelectedOptions.UseAllMonitors;
         CustomResolutionCheckBox.IsChecked = SelectedOptions.UseCustomResolution;
         DesktopWidthTextBox.Text = SelectedOptions.DesktopWidth.ToString();
@@ -48,13 +56,53 @@ public partial class RdpLocalResourcesWindow : Window
         DrivesCheckBox.IsChecked = SelectedOptions.RedirectDrives;
         ComPortsCheckBox.IsChecked = SelectedOptions.RedirectComPorts;
         PnPDevicesCheckBox.IsChecked = SelectedOptions.RedirectPnPDevices;
-        RemoteCredentialGuardCheckBox.IsChecked = SelectedOptions.UseRemoteCredentialGuard;
+        AutomaticButton.IsChecked = SelectedOptions.SignInMethod == RdpSignInMethod.Automatic;
+        WindowsSessionButton.IsChecked = SelectedOptions.SignInMethod == RdpSignInMethod.WindowsSession;
+        AlwaysAskButton.IsChecked = SelectedOptions.SignInMethod == RdpSignInMethod.AlwaysAsk;
+        CustomDevicesButton.Checked += (_, _) => DevicesPanel.Visibility = Visibility.Visible;
+        CustomDevicesButton.Unchecked += (_, _) => DevicesPanel.Visibility = Visibility.Collapsed;
+        DevicesPanel.Visibility = Visibility.Collapsed;
+        CustomDevicesButton.IsChecked = SelectedOptions.HasCustomDevices;
+        WindowsDevicesButton.IsChecked = !SelectedOptions.HasCustomDevices;
+        ShowSavedAccount();
         _displayReady = true;
+        MonitorLayoutCanvas.SizeChanged += (_, _) => DrawMonitorLayout();
         UpdateDisplayControls();
         if (devices.Any(device => !_selectionOrder.Contains(device, StringComparer.OrdinalIgnoreCase)))
         {
-            DisplayValidationText.Text = "Kaydedilen bazı monitörler artık bağlı değil. Bu makine için ekranları yeniden seçip kaydedin.";
+            ShowDisplayNote(Monitors.Count == 1
+                ? "Kaydedilen ekranlar artık bağlı değil. Kaydederseniz bu ekran kullanılır."
+                : "Kaydedilen bazı ekranlar artık bağlı değil. Ekranları yeniden seçip kaydedin.");
         }
+    }
+
+    private void ShowSavedAccount()
+    {
+        var username = _account.Username();
+        SavedAccountText.Text = username is null ? "Kayıtlı parola yok, ilk bağlantıda sorulur." : $"Kayıtlı hesap: {username}";
+        ForgetAccountButton.Visibility = username is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private async void ChangeAccountButton_OnClick(object sender, RoutedEventArgs e)
+    {
+        ChangeAccountButton.IsEnabled = false;
+        try
+        {
+            await _account.Change(this);
+            ShowSavedAccount();
+        }
+        catch (Exception ex) when (ClientError.IsExpected(ex)) { SavedAccountText.Text = ClientError.Describe(ex); }
+        finally { ChangeAccountButton.IsEnabled = true; }
+    }
+
+    private void ForgetAccountButton_OnClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            _account.Forget();
+            ShowSavedAccount();
+        }
+        catch (Exception ex) when (ClientError.IsExpected(ex)) { SavedAccountText.Text = ClientError.Describe(ex); }
     }
 
     private void Monitor_OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -74,7 +122,9 @@ public partial class RdpLocalResourcesWindow : Window
     {
         var options = new MachineRdpLocalResourceOptions
         {
-            UseRemoteCredentialGuard = RemoteCredentialGuardCheckBox.IsChecked == true,
+            SignInMethod = WindowsSessionButton.IsChecked == true ? RdpSignInMethod.WindowsSession
+                : AlwaysAskButton.IsChecked == true ? RdpSignInMethod.AlwaysAsk : RdpSignInMethod.Automatic,
+            UseCustomDevices = CustomDevicesButton.IsChecked == true,
             UseAllMonitors = UseAllMonitorsCheckBox.IsChecked == true,
             SelectedMonitorDevices = [.. _selectionOrder],
             SelectedMonitorIds = _selectionOrder.Select(device => Monitors.Single(x => x.DeviceName == device).Id).ToList(),
@@ -90,7 +140,7 @@ public partial class RdpLocalResourcesWindow : Window
         };
         if (!options.UseAllMonitors && _selectionOrder.Count == 0)
         {
-            DisplayValidationText.Text = "En az bir monitör seçin.";
+            ShowDisplayNote("En az bir ekran seçin.");
             return;
         }
         if (options.UseCustomResolution)
@@ -98,7 +148,7 @@ public partial class RdpLocalResourcesWindow : Window
             if (!int.TryParse(DesktopWidthTextBox.Text, out var width) ||
                 !int.TryParse(DesktopHeightTextBox.Text, out var height))
             {
-                DisplayValidationText.Text = "Çözünürlük değerleri 200-8192 arasında tam sayı olmalıdır.";
+                ShowDisplayNote("Çözünürlük değerleri 200-8192 arasında tam sayı olmalıdır.");
                 return;
             }
             options.DesktopWidth = width;
@@ -112,60 +162,64 @@ public partial class RdpLocalResourcesWindow : Window
         }
         catch (InvalidOperationException ex)
         {
-            DisplayValidationText.Text = ex.Message;
+            ShowDisplayNote(ex.Message);
         }
     }
 
     private void DisplaySelection_OnChanged(object sender, RoutedEventArgs e)
     {
-        if (_displayReady)
+        if (!_displayReady) return;
+        // A window opens on one screen, so the two choices replace each other. With one screen connected only one of them is visible.
+        if (CustomResolutionCheckBox.IsChecked == true && UseAllMonitorsCheckBox.IsChecked == true)
         {
-            UpdateDisplayControls();
+            (sender == CustomResolutionCheckBox ? UseAllMonitorsCheckBox : CustomResolutionCheckBox).IsChecked = false;
         }
+        UpdateDisplayControls();
     }
 
     private void UpdateDisplayControls()
     {
         var useAll = UseAllMonitorsCheckBox.IsChecked == true;
-        MonitorsItemsControl.IsEnabled = !useAll;
-        DesktopWidthTextBox.IsEnabled = CustomResolutionCheckBox.IsChecked == true;
-        DesktopHeightTextBox.IsEnabled = CustomResolutionCheckBox.IsChecked == true;
-        DisplayValidationText.Text = useAll
-            ? "Oturum tüm aktif monitörlere yayılacak."
-            : "İlk seçilen ekran uzak oturumun ana ekranıdır. Seçilen ekranların bitişik olması gerekir.";
+        ResolutionPanel.Visibility = CustomResolutionCheckBox.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        ShowDisplayNote(!useAll && _selectionOrder.Count > 1
+            ? "İlk seçtiğiniz ekran uzak oturumun ana ekranı olur. Seçilen ekranlar yan yana olmalıdır." : null);
         DrawMonitorLayout();
+    }
+
+    private void ShowDisplayNote(string? text)
+    {
+        DisplayValidationText.Text = text;
+        DisplayValidationText.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void DrawMonitorLayout()
     {
         MonitorLayoutCanvas.Children.Clear();
-        if (Monitors.Count == 0) { return; }
+        if (Monitors.Count == 0 || MonitorLayoutCanvas.ActualWidth == 0) { return; }
         var left = Monitors.Min(x => x.Left);
         var top = Monitors.Min(x => x.Top);
         var totalWidth = Monitors.Max(x => x.Left + x.Width) - left;
         var totalHeight = Monitors.Max(x => x.Top + x.Height) - top;
-        var scale = Math.Min(560.0 / totalWidth, 130.0 / totalHeight);
+        const int margin = 8;
+        var scale = Math.Min((MonitorLayoutCanvas.ActualWidth - 2 * margin) / totalWidth, (MonitorLayoutCanvas.ActualHeight - 2 * margin) / totalHeight);
         foreach (var monitor in Monitors)
         {
+            var isUsed = monitor.IsSelected || UseAllMonitorsCheckBox.IsChecked == true;
             var button = new Button
             {
-                Content = $"Ekran {monitor.Id + 1}\n{monitor.Width} x {monitor.Height}",
+                Content = $"Ekran {monitor.Id + 1}{(isUsed ? " (seçili)" : string.Empty)}\n{monitor.Width} x {monitor.Height}",
                 Width = Math.Max(24, monitor.Width * scale - 4),
                 Height = Math.Max(24, monitor.Height * scale - 4),
-                Background = monitor.IsSelected || UseAllMonitorsCheckBox.IsChecked == true
-                    ? new SolidColorBrush(Color.FromRgb(0, 120, 212))
-                    : new SolidColorBrush(Color.FromRgb(63, 70, 89)),
-                Foreground = Brushes.White,
-                IsEnabled = UseAllMonitorsCheckBox.IsChecked != true,
+                Padding = new Thickness(2),
+                Style = (Style)FindResource(isUsed ? "PrimaryButton" : "SecondaryButton"),
+                IsHitTestVisible = UseAllMonitorsCheckBox.IsChecked != true,
                 ToolTip = monitor.DisplayText,
                 Tag = monitor
             };
             button.Click += (_, _) => monitor.IsSelected = !monitor.IsSelected;
-            Canvas.SetLeft(button, 8 + (monitor.Left - left) * scale);
-            Canvas.SetTop(button, 8 + (monitor.Top - top) * scale);
+            Canvas.SetLeft(button, margin + (monitor.Left - left) * scale);
+            Canvas.SetTop(button, margin + (monitor.Top - top) * scale);
             MonitorLayoutCanvas.Children.Add(button);
         }
     }
-
-    private void CancelButton_OnClick(object sender, RoutedEventArgs e) => DialogResult = false;
 }

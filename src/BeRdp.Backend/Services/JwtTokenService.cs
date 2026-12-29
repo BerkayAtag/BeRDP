@@ -8,7 +8,11 @@ namespace BeRdp.Backend.Services;
 
 public class JwtTokenService(IConfiguration configuration) : IJwtTokenService
 {
-    public string GenerateToken(User user, bool isAdmin, IReadOnlyList<string>? activeDirectoryGroupNames = null)
+    /// <summary>
+    /// Names no directory groups: <see cref="SessionTokenValidator"/> reads them again for every request, and
+    /// with hundreds of them the token would no longer fit into the headers that proxies accept.
+    /// </summary>
+    public string GenerateToken(User user, bool isAdmin)
     {
         var jwtSection = configuration.GetSection("Jwt");
         var signingKey = jwtSection["Key"] ?? throw new InvalidOperationException("Jwt:Key is not configured.");
@@ -32,16 +36,6 @@ public class JwtTokenService(IConfiguration configuration) : IJwtTokenService
             new Claim("CanAccessAdminConsole", user.CanAccessAdminConsole.ToString().ToLowerInvariant()),
             new Claim("ConsoleRole", user.ConsoleRole.ToString())
         };
-
-        if (activeDirectoryGroupNames is not null)
-        {
-            foreach (var groupName in activeDirectoryGroupNames
-                         .Where(x => !string.IsNullOrWhiteSpace(x))
-                         .Distinct(StringComparer.OrdinalIgnoreCase))
-            {
-                claims.Add(new Claim("ad_group", groupName.ToLowerInvariant()));
-            }
-        }
 
         var token = new JwtSecurityToken(
             issuer: issuer,

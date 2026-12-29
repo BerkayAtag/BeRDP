@@ -8,6 +8,30 @@ public static class ActiveDirectoryLdapPath
     public static string DomainDistinguishedName(string domainName) =>
         string.Join(",", domainName.Trim().Split('.').Select(part => $"DC={part}"));
 
+    /// <summary>Splits a distinguished name at its unescaped commas, or returns null when an escape is unfinished.</summary>
+    public static IReadOnlyList<string>? SplitComponents(string distinguishedName)
+    {
+        var components = new List<string>();
+        var current = new StringBuilder();
+        var escaped = false;
+        foreach (var character in distinguishedName)
+        {
+            if (character == ',' && !escaped)
+            {
+                components.Add(current.ToString().Trim());
+                current.Clear();
+                continue;
+            }
+
+            current.Append(character);
+            escaped = character == '\\' && !escaped;
+        }
+
+        if (escaped) return null;
+        components.Add(current.ToString().Trim());
+        return components;
+    }
+
     public static (string Server, string DistinguishedName) Resolve(
         string domainName,
         string? container)
@@ -48,28 +72,11 @@ public static class ActiveDirectoryLdapPath
             return "LDAP sunucu adı geçersiz. LDAP://sunucu/OU=...,DC=... biçimini kullanın.";
         }
 
-        var components = new List<string>();
-        var current = new StringBuilder();
-        var escaped = false;
-        foreach (var character in distinguishedName)
-        {
-            if (character == ',' && !escaped)
-            {
-                components.Add(current.ToString().Trim());
-                current.Clear();
-                continue;
-            }
-
-            current.Append(character);
-            escaped = character == '\\' && !escaped;
-        }
-
-        if (escaped)
+        if (SplitComponents(distinguishedName) is not { } components)
         {
             return "LDAP Container eksik bir kaçış karakteri içeriyor.";
         }
 
-        components.Add(current.ToString().Trim());
         if (components.Any(component =>
                 !Regex.IsMatch(component, @"^[A-Za-z][A-Za-z0-9.-]*=.+$", RegexOptions.CultureInvariant)))
         {

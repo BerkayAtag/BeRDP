@@ -150,11 +150,27 @@ public partial class UsersController(AppDbContext dbContext) : ControllerBase
             return BadRequest(new { message = "DomainName veya UserPrincipalName zorunludur." });
         }
 
-        var username = BuildNormalizedAdUsername(domainName, samAccountName, request.UserPrincipalName);
-        var existingUser = await dbContext.Users.SingleOrDefaultAsync(x => x.Username == username, cancellationToken);
-        if (existingUser is not null && !existingUser.IsActiveDirectoryUser)
+        var sid = NormalizeNullable(request.Sid)?.ToUpperInvariant();
+        if (sid is not null && !SecurityIdPattern().IsMatch(sid))
         {
-            return Conflict(new { message = "Aynı kullanıcı adıyla lokal kullanıcı bulundu." });
+            return BadRequest(new { message = "Windows güvenlik kimliği (SID) geçersiz." });
+        }
+
+        var username = BuildNormalizedAdUsername(domainName, samAccountName, request.UserPrincipalName);
+        var nameOwner = await dbContext.Users.SingleOrDefaultAsync(x => x.Username == username, cancellationToken);
+        if (nameOwner is not null && !nameOwner.IsActiveDirectoryUser)
+        {
+            return Conflict(new { message = "Aynı kullanıcı adıyla yerel bir hesap var." });
+        }
+        // The security ID decides who it is; a name can be changed or given to someone else.
+        var existingUser = sid is null ? nameOwner : await dbContext.Users.SingleOrDefaultAsync(x => x.Sid == sid, cancellationToken);
+        if (existingUser is null && nameOwner?.Sid is null)
+        {
+            existingUser = nameOwner;
+        }
+        if (nameOwner is not null && nameOwner != existingUser)
+        {
+            return Conflict(new { message = "Bu kullanıcı adı BeRDP'de eski bir hesaba ait. Önce eski kaydı silin, sonra yeniden ekleyin." });
         }
 
         if (existingUser is null)
@@ -162,11 +178,12 @@ public partial class UsersController(AppDbContext dbContext) : ControllerBase
             existingUser = new User
             {
                 Username = username,
+                Sid = sid,
                 DisplayName = request.DisplayName.Trim(),
                 PasswordHash = string.Empty,
                 IsAdmin = request.IsAdmin,
-            CanAccessAdminConsole = request.IsAdmin,
-            ConsoleRole = request.IsAdmin ? ConsoleRole.Admin : ConsoleRole.Standard,
+                CanAccessAdminConsole = request.IsAdmin,
+                ConsoleRole = request.IsAdmin ? ConsoleRole.Admin : ConsoleRole.Standard,
                 IsActiveDirectoryUser = true,
                 DomainName = string.IsNullOrWhiteSpace(domainName) ? null : domainName,
                 UserPrincipalName = NormalizeNullable(request.UserPrincipalName)?.ToLowerInvariant()
@@ -183,6 +200,8 @@ public partial class UsersController(AppDbContext dbContext) : ControllerBase
             {
                 existingUser.SecurityStamp = Guid.NewGuid().ToString("N");
             }
+            existingUser.Username = username;
+            existingUser.Sid = sid ?? existingUser.Sid;
             existingUser.DisplayName = request.DisplayName.Trim();
             existingUser.DomainName = string.IsNullOrWhiteSpace(domainName) ? existingUser.DomainName : domainName;
             existingUser.UserPrincipalName = upn;
@@ -262,12 +281,11 @@ public partial class UsersController(AppDbContext dbContext) : ControllerBase
         var normalizedSearch = search?.Trim();
         if (!string.IsNullOrWhiteSpace(normalizedSearch))
         {
-            var searchPattern = $"%{normalizedSearch}%";
             query = query.Where(x =>
-                EF.Functions.Like(x.Username, searchPattern) ||
-                EF.Functions.Like(x.DisplayName, searchPattern) ||
-                (x.UserPrincipalName != null && EF.Functions.Like(x.UserPrincipalName, searchPattern)) ||
-                (x.DomainName != null && EF.Functions.Like(x.DomainName, searchPattern)));
+                AppDbContext.Matches(x.Username, normalizedSearch) ||
+                AppDbContext.Matches(x.DisplayName, normalizedSearch) ||
+                AppDbContext.Matches(x.UserPrincipalName, normalizedSearch) ||
+                AppDbContext.Matches(x.DomainName, normalizedSearch));
         }
 
         var normalizedSource = source?.Trim().ToLowerInvariant();
@@ -314,6 +332,9 @@ public partial class UsersController(AppDbContext dbContext) : ControllerBase
     // Local names cannot use the DOMAIN\user or user@domain forms reserved for AD identities.
     [System.Text.RegularExpressions.GeneratedRegex("^[a-z0-9][a-z0-9._-]{2,63}$")]
     private static partial System.Text.RegularExpressions.Regex LocalUsernamePattern();
+
+    [System.Text.RegularExpressions.GeneratedRegex("^S-1-5-21(-[0-9]{1,10}){4}$")]
+    private static partial System.Text.RegularExpressions.Regex SecurityIdPattern();
 
     private static string? NormalizeNullable(string? value)
     {

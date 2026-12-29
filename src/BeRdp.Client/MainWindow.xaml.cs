@@ -1,15 +1,14 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.IO;
 using System.Net;
-using System.Net.Http;
-using System.Text;
+using System.Security.Principal;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using BeRdp.Client.Models;
+using BeRdp.Client.RdpSignIn;
 using BeRdp.Client.Services;
 using BeRdp.Client.Views;
 using Microsoft.AspNetCore.SignalR.Client;
@@ -18,11 +17,13 @@ namespace BeRdp.Client;
 
 public partial class MainWindow : Window
 {
-    private readonly ApiClient _apiClient;
-    private readonly LoginResponse _session;
-    private readonly SessionCredential _sessionCredential;
-    private readonly RdpOptionStore _rdpOptionStore = new();
-    private readonly HashSet<Guid> _launching = [];
+    private readonly ApiClient _api;
+    private readonly ClientSession _session;
+    private readonly RdpOptionStore _options = new();
+    private readonly RdpPasswordStore _passwords;
+    private readonly RdpCredentialLeases _leases;
+    private readonly RdpConnector _connector;
+    private readonly HashSet<Guid> _connecting = [];
     private readonly DispatcherTimer _pollingTimer;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly SemaphoreSlim _refreshGate = new(1);
@@ -36,53 +37,58 @@ public partial class MainWindow : Window
     public ObservableCollection<MachineCardViewModel> Machines { get; } = [];
     public ObservableCollection<MachineCardViewModel> FilteredMachines { get; } = [];
 
-    public MainWindow(ApiClient apiClient, LoginResponse session, SessionCredential sessionCredential, int pollingSeconds)
+    /// <param name="typedPassword">The password of a login through the form; it also signs in to the machines.</param>
+    public MainWindow(ApiClient api, ClientSession session, string? typedPassword, int pollingSeconds)
+        : this(api, session, typedPassword, pollingSeconds, new WindowsCredentialVault(), Mstsc.Start) { }
+
+    public MainWindow(
+        ApiClient api, ClientSession session, string? typedPassword, int pollingSeconds, ICredentialVault vault, Func<RdpLaunch, Task> start)
     {
         InitializeComponent();
-        _apiClient = apiClient;
+        _api = api;
         _session = session;
-        _sessionCredential = sessionCredential;
         DataContext = this;
 
-        var displayUser = !string.IsNullOrWhiteSpace(session.DisplayName)
-            ? $"{session.DisplayName} ({session.Username})"
-            : session.Username;
-        HeaderText.Text = $"{displayUser} · Atanan Sanal Masaüstleri";
-
-        UpdateThemeButtonLabel();
-        ThemeManager.ThemeChanged += UpdateThemeButtonLabel;
-        Closed += (_, _) => ThemeManager.ThemeChanged -= UpdateThemeButtonLabel;
-
-        _pollingTimer = new DispatcherTimer
+        _passwords = new RdpPasswordStore(vault, api.BaseAddress, session.Login.UserId);
+        _leases = new RdpCredentialLeases(vault);
+        _connector = new RdpConnector(_passwords, _leases, WindowsCredentialPolicy.Read, start);
+        if (typedPassword is not null && OwnAccount.Username is { } username)
         {
-            Interval = TimeSpan.FromSeconds(pollingSeconds)
-        };
+            _passwords.Save(null, new RdpLogin(username, typedPassword), OwnAccount, remember: false);
+        }
+
+        UserText.Text = string.IsNullOrWhiteSpace(session.Login.DisplayName) ? session.Login.Username : session.Login.DisplayName;
+        UpdateTheme();
+        ThemeManager.ThemeChanged += UpdateTheme;
+        Closed += (_, _) => ThemeManager.ThemeChanged -= UpdateTheme;
+
+        _pollingTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(pollingSeconds) };
         _pollingTimer.Tick += PollingTimerOnTick;
         Loaded += MainWindow_OnLoaded;
         Closing += MainWindow_OnClosing;
     }
 
-    private void UpdateThemeButtonLabel()
+    /// <summary>What is known about the user's Windows account without asking the server again.</summary>
+    private RdpAccount OwnAccount => new(_session.Login is { IsActiveDirectoryUser: true, RdpUsername.Length: > 0 } login ? login.RdpUsername : null);
+
+    private void UpdateTheme()
     {
         foreach (var machine in Machines) machine.RefreshTheme();
-        ThemeToggleButton.Content = ThemeManager.CurrentTheme == AppTheme.Dark ? "☀️ Açık" : "🌙 Koyu";
+        ThemeToggleButton.Content = ThemeManager.OtherThemeName;
     }
 
-    private void ThemeToggleButton_OnClick(object sender, RoutedEventArgs e)
-    {
-        ThemeManager.ToggleTheme();
-    }
+    private void ThemeToggleButton_OnClick(object sender, RoutedEventArgs e) => ThemeManager.ToggleTheme();
 
     private async void MainWindow_OnLoaded(object sender, RoutedEventArgs e)
     {
+        SearchBox.Focus();
+        try { _leases.RemoveLeftovers(); }
+        catch (Win32Exception ex) { Trace.TraceWarning($"Windows Credential Manager could not be read: {ex.Message}"); }
+        ShowError(_options.LoadWarning);
         await RefreshMachinesAsync();
         if (_closing) { return; }
         _pollingTimer.Start();
         await StartHubAsync();
-        if (_rdpOptionStore.LoadWarning is not null)
-        {
-            ShowError(_rdpOptionStore.LoadWarning);
-        }
     }
 
     private async void PollingTimerOnTick(object? sender, EventArgs e)
@@ -98,77 +104,44 @@ public partial class MainWindow : Window
         if (_closing || !await _refreshGate.WaitAsync(0)) { return; }
         try
         {
-            var machines = await _apiClient.GetMachinesAsync(_session.Token, _lifetime.Token);
+            var machines = await _session.CallAsync(token => _api.GetMachinesAsync(token, _lifetime.Token), _lifetime.Token);
             if (_closing) { return; }
-            HideError();
+            ShowOffline(null);
             Machines.Clear();
             foreach (var machine in machines.OrderBy(x => x.Name))
             {
-                Machines.Add(new MachineCardViewModel(machine));
+                Machines.Add(new MachineCardViewModel(machine) { IsConnecting = _connecting.Contains(machine.Id) });
             }
             ApplyFilter();
         }
-        catch (ApiException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
-        {
-            ShowError(ex.Message);
-            _sessionMessage = ex.Message;
-            _returnToLogin = true;
-            Close();
-        }
-        catch (InvalidOperationException ex)
-        {
-            ShowError(ex.Message);
-        }
-        catch (HttpRequestException ex)
-        {
-            ShowError($"Backend erişimi başarısız: {ex.Message}");
-        }
+        catch (ApiException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized) { EndSession(ex.Message); }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-        catch (OperationCanceledException)
-        {
-            ShowError("Sunucu isteği zaman aşımına uğradı. Adres ve firewall erişimini kontrol edin.");
-        }
+        catch (Exception ex) when (ClientError.IsExpected(ex)) { ShowOffline(ClientError.Describe(ex)); }
         finally { _refreshGate.Release(); }
     }
 
-    private void SearchBox_OnTextChanged(object sender, TextChangedEventArgs e)
-    {
-        ApplyFilter();
-    }
-    private void SearchBox_OnKeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key != Key.Enter) return;
-        e.Handled = true;
-        // If the filter matches exactly one machine, initiate a direct connection to it
-        if (FilteredMachines.Count == 1)
-        {
-            var machine = FilteredMachines[0];
-            var button = new Button { Tag = machine };
-            ConnectButton_OnClick(button, new RoutedEventArgs());
-        }
-    }
+    private void SearchBox_OnTextChanged(object sender, TextChangedEventArgs e) => ApplyFilter();
 
+    private async void SearchBox_OnKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) { return; }
+        e.Handled = true;
+        if (FilteredMachines is [var onlyMatch]) await ConnectAsync(onlyMatch.Id);
+    }
 
     private void ApplyFilter()
     {
-        var filter = SearchBox?.Text?.Trim().ToLowerInvariant() ?? string.Empty;
+        var filter = SearchBox.Text.Trim();
         FilteredMachines.Clear();
+        foreach (var machine in Machines.Where(x => x.Matches(filter))) FilteredMachines.Add(machine);
 
-        foreach (var m in Machines)
-        {
-            if (string.IsNullOrEmpty(filter) ||
-                m.Name.ToLowerInvariant().Contains(filter) ||
-                m.IpAddress.ToLowerInvariant().Contains(filter) ||
-                (m.RdpHostName != null && m.RdpHostName.ToLowerInvariant().Contains(filter)))
-            {
-                FilteredMachines.Add(m);
-            }
-        }
-
-        MachineCountText.Text = $"{FilteredMachines.Count} / {Machines.Count} makine";
-        EmptyStatePanel.Visibility = FilteredMachines.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyPanel.Visibility = FilteredMachines.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        (EmptyTitle.Text, EmptyText.Text) = Machines.Count == 0
+            ? ("Size atanmış makine yok", "Erişim için BT yöneticinize başvurun.")
+            : ("Eşleşen makine yok", "Aramayı değiştirin.");
     }
 
+    /// <summary>Changes arrive at once through this channel. Without it the list is still read at regular intervals.</summary>
     private async Task StartHubAsync()
     {
         if (_closing || !await _hubStartGate.WaitAsync(0)) { return; }
@@ -177,121 +150,109 @@ public partial class MainWindow : Window
             if (_hubConnection is null)
             {
                 _hubConnection = new HubConnectionBuilder()
-                    .WithUrl(new Uri(_apiClient.BaseAddress, "hubs/assignments"), options =>
+                    .WithUrl(new Uri(_api.BaseAddress, "hubs/assignments"), options =>
                     {
                         options.AccessTokenProvider = () => Task.FromResult<string?>(_session.Token);
                     })
                     .WithAutomaticReconnect()
                     .Build();
-                _hubConnection.On("AssignmentsChanged", () =>
-                {
-                    if (!_closing)
-                    {
-                        _ = Dispatcher.InvokeAsync(async () => await RefreshMachinesAsync());
-                    }
-                });
+                _hubConnection.On("AssignmentsChanged", () => { _ = Dispatcher.InvokeAsync(RefreshMachinesAsync); });
             }
             if (_hubConnection.State == HubConnectionState.Disconnected)
             {
                 await _hubConnection.StartAsync(_lifetime.Token);
             }
         }
-        catch (HttpRequestException ex)
-        {
-            if (!_closing)
-            {
-                ShowError($"Canlı güncelleme kanalı kurulamadı; liste periyodik yenileniyor: {ex.Message}");
-            }
-        }
-        catch (InvalidOperationException ex)
-        {
-            Trace.TraceWarning($"SignalR startup failed: {ex.Message}");
-            if (!_closing) { ShowError($"Canlı kanal başlatılamadı: {ex.Message}"); }
-        }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-        catch (OperationCanceledException)
-        {
-            if (!_closing) { ShowError("Canlı kanal zaman aşımına uğradı; sonraki yenilemede tekrar denenecek."); }
-        }
+        catch (Exception ex) when (ClientError.IsExpected(ex)) { Trace.TraceWarning($"Live updates are not available: {ex.Message}"); }
         finally { _hubStartGate.Release(); }
     }
 
     private async void ConnectButton_OnClick(object sender, RoutedEventArgs e)
     {
-        if (_closing || sender is not FrameworkElement { Tag: MachineCardViewModel machine }) { return; }
-        var machineId = machine.Id;
-        if (!_launching.Add(machineId)) { return; }
-        string? filePath = null;
-        var tracked = false;
+        if (sender is FrameworkElement { Tag: MachineCardViewModel machine }) await ConnectAsync(machine.Id);
+    }
+
+    private async Task ConnectAsync(Guid machineId)
+    {
+        if (_closing || _connecting.Contains(machineId)) { return; }
+        ShowError(null);
+        ShowNotice(null);
+        SetConnecting(machineId, true);
         try
         {
-            HideError();
-            machine = new MachineCardViewModel(await _apiClient.GetAssignedMachineAsync(machine.Id, _session.Token, _lifetime.Token));
-            var options = _rdpOptionStore.Get(machine.Id);
-            var username = ResolveRdpUsername();
-            var address = machine.RdpHostName ?? machine.IpAddress;
+            // The server answers only while the machine is still assigned to the user.
+            var machine = await _session.CallAsync(token => _api.GetAssignedMachineAsync(machineId, token, _lifetime.Token), _lifetime.Token);
+            var account = await FindAccountAsync();
+            var host = await RdpHostName.FindAsync(machine.RdpHostName, machine.IpAddress, _lifetime.Token);
+            var connection = _connector.Connect(
+                new RdpTarget(machine.Id, machine.Name, host, machine.RdpPort), account, IsWindowsUser(account),
+                _options.Get(machine.Id), MonitorCatalog.GetActiveMonitors(),
+                (target, own) => AskPassword(this, target.Name, own, forOtherAccount: false));
+            ShowNotice(connection?.Notice);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (Exception ex) when (ClientError.IsExpected(ex)) { ShowError($"Bağlantı açılamadı: {ClientError.Describe(ex)}"); }
+        finally { SetConnecting(machineId, false); }
+    }
 
-            var content = RdpProfileWriter.Build(
-                address,
-                machine.RdpPort,
-                username,
-                options,
-                MonitorCatalog.GetActiveMonitors(),
-                useWindowsSso: options.UseRemoteCredentialGuard,
-                promptForCredentials: !options.UseRemoteCredentialGuard
-            );
+    private void SetConnecting(Guid machineId, bool value)
+    {
+        if (value) _connecting.Add(machineId);
+        else _connecting.Remove(machineId);
+        foreach (var machine in Machines.Where(x => x.Id == machineId)) machine.IsConnecting = value;
+    }
 
-            var directory = Path.Combine(Path.GetTempPath(), "BeRDP", "RdpSessions");
-            Directory.CreateDirectory(directory);
-            filePath = Path.Combine(directory, $"beRdp-{machine.Id:N}-{Guid.NewGuid():N}.rdp");
-            File.WriteAllText(filePath, content, Encoding.Unicode);
+    private async Task<RdpAccount> FindAccountAsync() =>
+        await _session.CallAsync(token => _api.GetRdpAccountAsync(token, _lifetime.Token), _lifetime.Token) ?? OwnAccount;
 
-            _lifetime.Token.ThrowIfCancellationRequested();
+    private bool IsWindowsUser(RdpAccount account)
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return _session.UsesWindowsAccount || (account.Sid is not null && account.Sid == identity.User?.Value);
+    }
 
-            var process = Process.Start(new ProcessStartInfo
+    private RdpPasswordAnswer? AskPassword(Window owner, string machineName, RdpAccount account, bool forOtherAccount)
+    {
+        var window = new RdpPasswordWindow(machineName, account.Username, forOtherAccount, forOtherAccount ? "Kaydet" : "Bağlan",
+            (password, cancellationToken) => _session.CallAsync(async token =>
             {
-                FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "mstsc.exe"),
-                Arguments = $"\"{filePath}\"" + (options.UseRemoteCredentialGuard ? " /remoteGuard" : " /prompt"),
-                UseShellExecute = false
-            }) ?? throw new InvalidOperationException("RDP başlatılamadı.");
-
-            tracked = true;
-            _ = TrackRdpProcessExitAsync(process, filePath);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or IOException or UnauthorizedAccessException or HttpRequestException)
-        {
-            ShowError($"RDP başlatılamadı: {ex.Message}");
-        }
-        catch (OperationCanceledException) { if (!_closing) ShowError("Bağlantı doğrulaması zaman aşımına uğradı."); }
-        finally
-        {
-            _launching.Remove(machineId);
-            if (!tracked)
-            {
-                if (filePath is not null) { DeleteTemporaryFile(filePath); }
-            }
-        }
+                await _api.VerifyRdpPasswordAsync(password, token, cancellationToken);
+                return true;
+            }, cancellationToken)) { Owner = owner };
+        return window.ShowDialog() == true ? window.Answer : null;
     }
 
     private void MachineSettingsButton_OnClick(object sender, RoutedEventArgs e)
     {
         if (_closing || sender is not FrameworkElement { Tag: MachineCardViewModel machine }) { return; }
+        ShowError(null);
         try
         {
-            var window = new RdpLocalResourcesWindow(machine.Name, _rdpOptionStore.Get(machine.Id)) { Owner = this };
-            if (window.ShowDialog() == true)
-            {
-                _rdpOptionStore.Save(machine.Id, window.SelectedOptions);
-            }
+            var window = new MachineSettingsWindow(machine.Name, _options.Get(machine.Id), new SavedAccount(
+                () => _passwords.UsernameFor(machine.Id),
+                async owner =>
+                {
+                    var account = await FindAccountAsync();
+                    if (AskPassword(owner, machine.Name, account, forOtherAccount: true) is { } answer)
+                    {
+                        _passwords.Save(machine.Id, answer.Login, account, answer.Remember);
+                    }
+                },
+                () => _passwords.Forget(machine.Id))) { Owner = this };
+            if (window.ShowDialog() == true) _options.Save(machine.Id, window.SelectedOptions);
         }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or IOException or UnauthorizedAccessException or HttpRequestException)
-        {
-            ShowError($"RDP ayarları kullanılamadı: {ex.Message}");
-        }
+        catch (Exception ex) when (ClientError.IsExpected(ex)) { ShowError($"Ayarlar kaydedilemedi: {ClientError.Describe(ex)}"); }
     }
 
     private void LogoutButton_OnClick(object sender, RoutedEventArgs e)
     {
+        _returnToLogin = true;
+        Close();
+    }
+
+    private void EndSession(string message)
+    {
+        _sessionMessage = message;
         _returnToLogin = true;
         Close();
     }
@@ -304,6 +265,9 @@ public partial class MainWindow : Window
         _closing = true;
         _pollingTimer.Stop();
         _lifetime.Cancel();
+        _leases.ReleaseAll();
+        // Close may be called again only after this event has ended, also when there is nothing to wait for.
+        await Dispatcher.Yield();
         await _refreshGate.WaitAsync();
         _refreshGate.Release();
         await _hubStartGate.WaitAsync();
@@ -311,66 +275,27 @@ public partial class MainWindow : Window
         {
             if (_hubConnection is not null) { await _hubConnection.DisposeAsync(); _hubConnection = null; }
         }
-        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or OperationCanceledException)
-        {
-            Trace.TraceWarning($"SignalR shutdown failed: {ex.Message}");
-        }
+        catch (Exception ex) when (ClientError.IsExpected(ex)) { Trace.TraceWarning($"Live updates could not be ended: {ex.Message}"); }
         finally { _hubStartGate.Release(); }
-        _apiClient.Dispose();
+        _api.Dispose();
         if (_returnToLogin)
         {
-            var login = new LoginWindow(autoSso: false);
+            var login = new LoginWindow(signInAutomatically: false);
             if (_sessionMessage is not null) { login.ShowSessionMessage(_sessionMessage); }
-            System.Windows.Application.Current.MainWindow = login;
+            Application.Current.MainWindow = login;
             login.Show();
         }
         _canClose = true;
         Close();
     }
 
-    private async Task TrackRdpProcessExitAsync(Process process, string filePath)
-    {
-        try { await process.WaitForExitAsync(); }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
-        {
-            Trace.TraceWarning($"RDP process tracking failed: {ex.Message}");
-        }
-        finally
-        {
-            process.Dispose();
-            DeleteTemporaryFile(filePath);
+    private void ShowOffline(string? message) => Show(OfflinePanel, OfflineText, message);
+    private void ShowError(string? message) => Show(ErrorPanel, ErrorText, message);
+    private void ShowNotice(string? message) => Show(NoticePanel, NoticeText, message);
 
-        }
-    }
-
-    private string ResolveRdpUsername()
+    private static void Show(Border panel, TextBlock text, string? message)
     {
-        if (!_session.IsActiveDirectoryUser) { return string.Empty; }
-        if (!string.IsNullOrWhiteSpace(_session.RdpUsername)) { return _session.RdpUsername; }
-        var input = _sessionCredential.InputUsername.Trim();
-        if (input.Contains('\\') || input.Contains('@')) { return input; }
-        if (_session.Username.Contains('\\') || _session.Username.Contains('@')) { return _session.Username; }
-        return _session.Username;
-    }
-
-    private void ShowError(string message)
-    {
-        ErrorTextBlock.Text = message;
-        ErrorBanner.Visibility = string.IsNullOrWhiteSpace(message) ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private void HideError()
-    {
-        ErrorTextBlock.Text = string.Empty;
-        ErrorBanner.Visibility = Visibility.Collapsed;
-    }
-
-    private static void DeleteTemporaryFile(string filePath)
-    {
-        try { File.Delete(filePath); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            Trace.TraceWarning($"Temporary RDP file could not be deleted: {filePath}. {ex.Message}");
-        }
+        text.Text = message;
+        panel.Visibility = string.IsNullOrWhiteSpace(message) ? Visibility.Collapsed : Visibility.Visible;
     }
 }

@@ -22,10 +22,9 @@ public class AuthorizationController(AppDbContext dbContext) : ControllerBase
         var normalizedSearch = search?.Trim();
         if (!string.IsNullOrWhiteSpace(normalizedSearch))
         {
-            var pattern = $"%{normalizedSearch.ToLowerInvariant()}%";
             query = query.Where(x =>
-                EF.Functions.Like(x.GroupName, pattern) ||
-                (x.DomainName != null && EF.Functions.Like(x.DomainName, pattern)));
+                AppDbContext.Matches(x.GroupName, normalizedSearch) ||
+                AppDbContext.Matches(x.DomainName, normalizedSearch));
         }
 
         var groups = await query

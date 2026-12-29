@@ -18,13 +18,12 @@ public sealed class RdpOptionStore
     private Dictionary<string, MachineRdpLocalResourceOptions> _machineOptions;
     public string? LoadWarning { get; private set; }
 
-    public RdpOptionStore()
+    public RdpOptionStore() : this(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BeRDP", "Client", "rdp-options.json")) { }
+
+    public RdpOptionStore(string filePath)
     {
-        _filePath = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "BeRDP",
-            "Client",
-            "rdp-options.json");
+        _filePath = filePath;
         _machineOptions = Load();
     }
 

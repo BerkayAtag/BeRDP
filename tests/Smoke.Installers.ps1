@@ -20,10 +20,14 @@ function Run-Setup([string]$Executable, [string[]]$SetupArguments) {
 $common = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-')
 $serverInstalled = $false
 $clientInstalled = $false
+function Get-ClientSetting([string]$Name) {
+    return (Get-Item 'HKLM:\SOFTWARE\BeRDP\Client' -ErrorAction SilentlyContinue)?.GetValue($Name)
+}
 function Get-RdpPolicySnapshot {
     $values = [ordered]@{}
     foreach ($path in @('SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services',
-                       'SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services\Client')) {
+                       'SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services\Client',
+                       'SOFTWARE\Policies\Microsoft\Windows\CredentialsDelegation')) {
         $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($path)
         try {
             $values[$path] = [ordered]@{}
@@ -40,8 +44,20 @@ try {
     if (-not $rejected.WaitForExit(120000)) { $rejected.Kill(); throw 'Legacy rdphost rejection timed out' }
     if ($rejected.ExitCode -eq 0 -or (Test-Path $clientKey)) { throw 'Legacy rdphost task was not rejected before installation' }
     Write-Host 'PASS legacy rdphost task fails before installation'
-    Run-Setup "$output/BeRDP.Client.Setup.exe" ($common + @('/SSO=0','/BACKENDURL="https://berdp.example.test/api"',"/DIR=`"$testRoot/Client`"", "/LOG=`"$testRoot/client.log`""))
-    $clientInstalled = $true
+    # Release 1.8.0 always wrote this value, also when nobody had chosen anything.
+    New-Item 'HKLM:\SOFTWARE\BeRDP\Client' -Force | Out-Null
+    New-ItemProperty 'HKLM:\SOFTWARE\BeRDP\Client' -Name UseWindowsSso -Value 0 -PropertyType DWord | Out-Null
+    $clientArguments = $common + @('/BACKENDURL="https://berdp.example.test/api"',"/DIR=`"$testRoot/Client`"", "/LOG=`"$testRoot/client.log`"")
+    foreach ($step in @(@{Options=@();Expected=$null}, @{Options=@('/SSO=0');Expected='Off'}, @{Options=@();Expected='Off'},
+                        @{Options=@('/SSO=1');Expected='On'}, @{Options=@('/SSO=auto');Expected=$null})) {
+        Run-Setup "$output/BeRDP.Client.Setup.exe" ($clientArguments + $step.Options)
+        $clientInstalled = $true
+        if ((Get-ClientSetting WindowsSso) -cne $step.Expected -or $null -ne (Get-ClientSetting UseWindowsSso)) {
+            throw "Unexpected Windows sign-in setting after client setup with '$($step.Options)'"
+        }
+    }
+    if ((Get-ClientSetting BackendBaseUrl) -cne 'https://berdp.example.test/api') { throw 'Client setup did not store the server address' }
+    Write-Host 'PASS client setup keeps Windows sign-in automatic unless /SSO says otherwise, also after 1.8.0'
     Run-Setup "$output/BeRDP.Server.Setup.exe" ($common + @('/SSO=0',"/DIR=`"$testRoot/Server`"", "/LOG=`"$testRoot/server.log`""))
     $serverInstalled = $true
     $results = foreach ($entry in @(@{Kind='Client';Key=$clientKey},@{Kind='Server';Key=$serverKey})) {
@@ -59,6 +75,9 @@ try {
         if ($listeners.LocalAddress | Where-Object { $_ -notin @('127.0.0.1','::1') }) { throw "Service exposed beyond loopback: $port" }
     }
     Write-Host 'PASS installed services are healthy and listen only on loopback'
+    $consoleAccount = (Get-CimInstance Win32_Service -Filter "Name='BeRdpAdminConsole'").StartName
+    if ($consoleAccount -ne 'NT AUTHORITY\LocalService') { throw "Admin console runs with too many rights: $consoleAccount" }
+    Write-Host 'PASS admin console service runs without system rights'
     if ((Get-RdpPolicySnapshot) -cne $policiesBefore) { throw 'Installation changed Windows RDP policies' }
     Write-Host 'PASS installation preserves Windows RDP policies'
     $defaultLogin = Invoke-WebRequest 'http://127.0.0.1:5001/login' -Method Post -ContentType 'application/json' -Body '{"username":"admin","password":"Admin123!"}' -SkipHttpErrorCheck
@@ -76,6 +95,11 @@ try {
     $adminLogin = Invoke-WebRequest 'http://127.0.0.1:5001/login' -Method Post -ContentType 'application/json' -Body (@{ username = 'ci-admin'; password = $adminPassword } | ConvertTo-Json) -SkipHttpErrorCheck
     if ($adminLogin.StatusCode -ne 200 -or -not ($adminLogin.Content | ConvertFrom-Json).canAccessAdminConsole) { throw 'Bootstrapped administrator cannot sign in to the console' }
     Write-Host 'PASS setup-style first administrator bootstrap signs in with console access'
+    # The installation guide tells administrators to read the audit trail with this query.
+    $audit = (Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'BeRdp.Backend' } -MaxEvents 50).Message -join "`n"
+    if ($audit -notmatch 'ci-admin from \S+: POST /login -> 200' -or $audit -notmatch '- from \S+: POST /login -> 401') { throw "The Windows event log does not show the sign-ins: $audit" }
+    if ($audit.Contains($adminPassword) -or $audit.Contains('Admin123!')) { throw 'The Windows event log contains a password' }
+    Write-Host 'PASS the Windows event log shows who signed in and no password'
     $configurationPath = Join-Path $testRoot 'Server/Backend/appsettings.json'
     $before = Get-Content -LiteralPath $configurationPath -Raw | ConvertFrom-Json
     Run-Setup "$output/BeRDP.Server.Setup.exe" ($common + @('/SSO=0',"/DIR=`"$testRoot/Server`"", "/LOG=`"$testRoot/upgrade.log`""))
@@ -91,6 +115,7 @@ try {
 }
 if ((Test-Path $serverKey) -or (Test-Path $clientKey)) { throw 'Uninstall registration was not removed' }
 if (Get-Service BeRdpBackend,BeRdpAdminConsole -ErrorAction SilentlyContinue) { throw 'Uninstall left BeRDP services registered' }
+if ($null -ne (Get-ClientSetting BackendBaseUrl) -or $null -ne (Get-ClientSetting WindowsSso)) { throw 'Uninstall left client settings behind' }
 Write-Host 'PASS both uninstall registrations and services were removed'
 Write-Host 'SUCCESS: real Windows installation, appwiz Publisher, health, reinstall and uninstall checks passed.'
 

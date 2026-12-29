@@ -2,14 +2,18 @@
 
 | Kaynak → hedef | Port | Amaç |
 |---|---|---|
-| İstemci / tarayıcı → TLS proxy | TCP 443 | BeRDP API ve portal |
-| Aynı sunucudaki proxy → API | Loopback TCP 5001 | Yerel HTTP aktarımı |
-| Aynı sunucudaki proxy → portal | Loopback TCP 5173 | Yerel web dosyaları |
-| Windows istemcisi → atanmış VM | TCP/UDP 3389 veya yönetilen port | Native RDP |
-| Backend → AD | Kurum AD/Kerberos/DNS kuralları | Kimlik/grup çözümleme |
-| Tarayıcı → Guacamole (opsiyonel) | HTTPS 443 | Tarayıcı RDP |
-| Guacamole → VM (opsiyonel) | TCP 3389 | RDP aktarımı |
+| Kullanıcı bilgisayarları ve tarayıcılar → TLS proxy | TCP 443 | BeRDP API ve konsol |
+| Kullanıcı bilgisayarları → atanmış makineler | TCP ve UDP 3389 veya makinenin portu | RDP |
+| Kullanıcı bilgisayarları → domain denetleyicisi | TCP/UDP 88 ve DNS 53 | Windows hesabıyla giriş ve RDP için Kerberos bileti |
+| BeRDP sunucusu → makineler | TCP 3389 veya makinenin portu | Konsoldaki "Erişilebilir" durumu |
+| BeRDP sunucusu → domain denetleyicisi | 53, 88, 389, 3268, 135, 49152–65535 | Kullanıcı ve grup sorguları, parola doğrulama |
+| Proxy → API ve konsol, aynı sunucuda | Loopback TCP 5001 ve 5173 | Yerel HTTP aktarımı |
+| Tarayıcı → Guacamole (isteğe bağlı) | TCP 443 | Tarayıcıdan RDP |
+| Guacamole → makineler (isteğe bağlı) | TCP 3389 | RDP aktarımı |
 
-5001 ve 5173 dış ağa açılmaz. Proxy yalnız aynı sunucudan loopback erişir. TLS/WAF ve gerçek istemci IP hız sınırı proxy'de uygulanır. AD portları kurum topolojisi ve kullanılan kimlik yöntemine göre belirlenir; geniş `Any` kuralları oluşturmayın.
+- 5001 ve 5173 portlarını ağa açmayın. Servisler zaten yalnız loopback dinler.
+- Durum denetimine izin vermezseniz makineler konsolda ve uygulamada "Erişilemiyor" görünür. Bağlanmak yine mümkündür.
+- AD port listesini kurumunuzun topolojisine göre daraltın, geniş `Any` kuralları oluşturmayın.
+- TLS, HSTS ve varsa WAF proxy'dedir. BeRDP giriş denemelerini gerçek istemci adresine göre kendisi sınırlar; proxy bu adresi [`X-Forwarded-For` ile iletmelidir](INSTALLATION_GUIDE.md#başka-bir-proxy-ile).
 
-BeRDP envanter ataması Windows oturum açma hakkının yerine geçmez. RDP/NLA, Windows Remote Desktop Users üyeliği, GPO, RD Gateway CAP/RAP ve ağ segmentasyonu ayrıca yönetilmelidir. Açık RDP oturumu atama kaldırılınca otomatik kapanmaz.
+BeRDP'deki atama Windows oturum açma hakkının yerine geçmez. NLA, "Remote Desktop Users" üyeliği, Grup İlkesi, RD Gateway kuralları ve ağ bölümlemesi ayrıca yönetilmelidir. Atama kaldırılınca açık RDP oturumu kapanmaz.

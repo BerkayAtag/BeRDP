@@ -1,5 +1,4 @@
 using System.IO;
-using System.Net.Http;
 using System.Security;
 using System.Windows;
 using BeRdp.Client.Models;
@@ -7,199 +6,179 @@ using BeRdp.Client.Services;
 
 namespace BeRdp.Client.Views;
 
+/// <summary>Signs in with the Windows account as soon as it opens; the form is for everyone else.</summary>
 public partial class LoginWindow : Window
 {
-    private AppConfiguration? _configuration;
-    private readonly bool _autoSso;
-    private bool _loggingIn;
+    // Without a domain controller in reach, for example outside the VPN, Windows would wait much longer.
+    private static readonly TimeSpan AutomaticLimit = TimeSpan.FromSeconds(20);
+
+    private readonly AppConfiguration? _configuration;
     private readonly CancellationTokenSource _lifetime = new();
-    private string? _resolvedBackendUrl;
+    private CancellationTokenSource? _attempt;
+    private string? _backendUrl;
 
-    public LoginWindow() : this(true) { }
+    public LoginWindow() : this(signInAutomatically: true) { }
 
-    public LoginWindow(bool autoSso)
+    public LoginWindow(bool signInAutomatically)
     {
         InitializeComponent();
-        _autoSso = autoSso;
-        UpdateThemeButtonLabel();
-        ThemeManager.ThemeChanged += UpdateThemeButtonLabel;
-        Closed += (_, _) => { _lifetime.Cancel(); ThemeManager.ThemeChanged -= UpdateThemeButtonLabel; PasswordBox.Clear(); };
-
-        try
+        UpdateThemeLabel();
+        ThemeManager.ThemeChanged += UpdateThemeLabel;
+        Closed += (_, _) =>
         {
-            _configuration = AppConfiguration.Load();
-            Loaded += LoginWindow_OnLoaded;
-        }
+            _lifetime.Cancel();
+            ThemeManager.ThemeChanged -= UpdateThemeLabel;
+            PasswordBox.Clear();
+        };
+
+        try { _configuration = AppConfiguration.Load(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or SecurityException or FormatException)
         {
-            ShowError($"İstemci kurulumu yapılandırılamadı: {ex.Message}");
-            LoginButton.IsEnabled = false;
-            WindowsSsoButton.IsEnabled = false;
+            ShowError($"İstemci kurulumu okunamadı: {ex.Message}");
+            FormPanel.IsEnabled = false;
+            WindowsPanel.Visibility = Visibility.Collapsed;
+            return;
         }
-    }
 
-    private void UpdateThemeButtonLabel()
-    {
-        ThemeToggleButton.Content = ThemeManager.CurrentTheme == AppTheme.Dark ? "☀️ Açık" : "🌙 Koyu";
-    }
-
-    private void ThemeToggleButton_OnClick(object sender, RoutedEventArgs e)
-    {
-        ThemeManager.ToggleTheme();
-    }
-
-    private async void LoginWindow_OnLoaded(object sender, RoutedEventArgs e)
-    {
-        if (_autoSso && _configuration?.UseWindowsSso == true)
+        WindowsAccountText.Text = $@"{Environment.UserDomainName}\{Environment.UserName}";
+        var windowsAvailable = WindowsSso.IsAvailable(_configuration.WindowsSso, new Uri(_configuration.BackendBaseUrl),
+            Environment.UserDomainName, Environment.MachineName);
+        if (!windowsAvailable) HideWindowsSignIn();
+        // Before the window is drawn, so that the form does not flash up first.
+        if (windowsAvailable && signInAutomatically) ShowProgress();
+        Loaded += async (_, _) =>
         {
-            await LoginWithWindowsAsync();
-        }
-        else
-        {
-            UsernameTextBox.Focus();
-        }
+            if (windowsAvailable && signInAutomatically) await SignInWithWindowsAsync(automatic: true);
+            else UsernameTextBox.Focus();
+        };
     }
 
     public void ShowSessionMessage(string message) => ShowError(message);
 
-    private void ShowError(string message)
-    {
-        ErrorTextBlock.Text = message;
-        ErrorContainer.Visibility = string.IsNullOrWhiteSpace(message) ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    private void ShowInfo(string message)
-    {
-        InfoTextBlock.Text = message;
-        InfoContainer.Visibility = string.IsNullOrWhiteSpace(message) ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    /// <summary>
-    /// The installer may receive the Admin Console address (for example
-    /// http://localhost:5173). The client talks to the API, so resolve the
-    /// backend address from the portal configuration before the first call.
-    /// </summary>
-    private async Task<string> ResolveBackendBaseUrlAsync()
-    {
-        if (_resolvedBackendUrl is not null)
-        {
-            return _resolvedBackendUrl;
-        }
-
-        var endpoint = await BackendEndpointResolver.ResolveAsync(_configuration!.BackendBaseUrl, _lifetime.Token);
-        _resolvedBackendUrl = endpoint.Address.AbsoluteUri.TrimEnd('/');
-        if (endpoint.WasCorrected && endpoint.Notice is not null)
-        {
-            ShowInfo(endpoint.Notice);
-        }
-
-        return _resolvedBackendUrl;
-    }
-
-    private async void WindowsSsoButton_OnClick(object sender, RoutedEventArgs e)
-        => await LoginWithWindowsAsync();
+    private async void WindowsButton_OnClick(object sender, RoutedEventArgs e) => await SignInWithWindowsAsync(automatic: false);
 
     private async void LoginButton_OnClick(object sender, RoutedEventArgs e)
-        => await LoginWithPasswordAsync();
-
-    private async Task LoginWithWindowsAsync()
     {
-        if (_loggingIn || _configuration is null) { return; }
-        _loggingIn = true;
-        ShowError(string.Empty);
-        SetButtonsEnabled(false);
-        ApiClient? apiClient = null;
-
-        try
-        {
-            var backendBaseUrl = await ResolveBackendBaseUrlAsync();
-            apiClient = new ApiClient(backendBaseUrl);
-            var session = await apiClient.LoginWithWindowsAsync(_lifetime.Token);
-            ProceedToMainWindow(apiClient, session, new SessionCredential
-            {
-                InputUsername = session.Username,
-                UseWindowsSso = true
-            });
-            apiClient = null;
-        }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-        catch (Exception ex)
-        {
-            ShowError(GetFriendlyErrorMessage(ex));
-            UsernameTextBox.Focus();
-        }
-        finally
-        {
-            SetButtonsEnabled(true);
-            _loggingIn = false;
-            apiClient?.Dispose();
-        }
-    }
-
-    private async Task LoginWithPasswordAsync()
-    {
-        if (_loggingIn || _configuration is null) { return; }
         var username = UsernameTextBox.Text.Trim();
         var password = PasswordBox.Password;
-
-        if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(password))
+        if (username.Length == 0 || string.IsNullOrWhiteSpace(password))
         {
-            ShowError("Kullanıcı adı ve parola zorunludur.");
+            ShowError("Kullanıcı adınızı ve parolanızı yazın.");
             return;
         }
-
-        _loggingIn = true;
-        ShowError(string.Empty);
-        SetButtonsEnabled(false);
-        ApiClient? apiClient = null;
-
+        FormPanel.IsEnabled = false;
+        LoginButton.Content = "Giriş yapılıyor…";
         try
         {
-            var backendBaseUrl = await ResolveBackendBaseUrlAsync();
-            apiClient = new ApiClient(backendBaseUrl);
-            var session = await apiClient.LoginAsync(username, password, _lifetime.Token);
-            ProceedToMainWindow(apiClient, session, new SessionCredential
-            {
-                InputUsername = username,
-                UseWindowsSso = false
-            });
-            apiClient = null;
-            PasswordBox.Clear();
+            await SignInAsync((api, cancellationToken) => api.LoginAsync(username, password, cancellationToken), password, Timeout.InfiniteTimeSpan);
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-        catch (Exception ex)
-        {
-            ShowError(GetFriendlyErrorMessage(ex));
-        }
+        catch (Exception ex) { ShowError(ClientError.Describe(ex)); }
         finally
         {
-            SetButtonsEnabled(true);
-            _loggingIn = false;
-            apiClient?.Dispose();
+            LoginButton.Content = "Giriş yap";
+            FormPanel.IsEnabled = true;
         }
     }
 
-    private void ProceedToMainWindow(ApiClient apiClient, LoginResponse session, SessionCredential credential)
+    private async Task SignInWithWindowsAsync(bool automatic)
     {
-        _lifetime.Token.ThrowIfCancellationRequested();
-        var mainWindow = new MainWindow(apiClient, session, credential, _configuration?.PollingSeconds ?? 30);
-        System.Windows.Application.Current.MainWindow = mainWindow;
-        mainWindow.Show();
+        ShowProgress();
+        try
+        {
+            await SignInAsync((api, cancellationToken) => api.LoginWithWindowsAsync(cancellationToken), password: null,
+                automatic ? AutomaticLimit : Timeout.InfiniteTimeSpan);
+        }
+        catch (ApiException ex) when (ex.Code == "sso_disabled")
+        {
+            HideWindowsSignIn();
+            if (!automatic) ShowError(ex.Message);
+        }
+        // A missing permission concerns the user. Everything else only means that the form is needed this time.
+        catch (Exception ex) when (automatic && ex is InvalidOperationException and not ApiException { Code: "no_access" })
+        {
+            ShowInfo(ClientError.Describe(ex));
+        }
+        catch (Exception ex) { ShowError(ClientError.Describe(ex)); }
+        finally
+        {
+            WindowsProgressPanel.Visibility = Visibility.Collapsed;
+            FormPanel.Visibility = Visibility.Visible;
+            UsernameTextBox.Focus();
+        }
+    }
+
+    private async Task SignInAsync(Func<ApiClient, CancellationToken, Task<LoginResponse>> signIn, string? password, TimeSpan limit)
+    {
+        if (_attempt is not null) return;
+        ShowError(null);
+        ShowInfo(null);
+        ApiClient? api = null;
+        _attempt = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        try
+        {
+            api = new ApiClient(await FindBackendAsync(_attempt.Token));
+            var login = await signIn(api, _attempt.Token).WaitAsync(limit, _attempt.Token);
+            _attempt.Token.ThrowIfCancellationRequested();
+            OpenMachines(api, login, password);
+            api = null;
+        }
+        catch (OperationCanceledException) when (_attempt.IsCancellationRequested) { /* The user chose the form or closed the window. */ }
+        finally
+        {
+            _attempt.Cancel();
+            _attempt.Dispose();
+            _attempt = null;
+            api?.Dispose();
+        }
+    }
+
+    private void OpenMachines(ApiClient api, LoginResponse login, string? password)
+    {
+        var session = new ClientSession(login, password is null ? api.LoginWithWindowsAsync : null, TimeProvider.System);
+        var window = new MainWindow(api, session, password, _configuration!.PollingSeconds);
+        Application.Current.MainWindow = window;
+        window.Show();
         Close();
     }
 
-    private void SetButtonsEnabled(bool enabled)
+    /// <summary>The configured address may be the one of the admin console, which knows the address of the server.</summary>
+    private async Task<string> FindBackendAsync(CancellationToken cancellationToken)
     {
-        WindowsSsoButton.IsEnabled = enabled;
-        LoginButton.IsEnabled = enabled;
+        if (_backendUrl is null)
+        {
+            var endpoint = await BackendEndpointResolver.ResolveAsync(_configuration!.BackendBaseUrl, cancellationToken);
+            _backendUrl = endpoint.Address.AbsoluteUri.TrimEnd('/');
+        }
+        return _backendUrl;
     }
 
-    private static string GetFriendlyErrorMessage(Exception ex) => ex switch
+    private void OtherAccountButton_OnClick(object sender, RoutedEventArgs e) => _attempt?.Cancel();
+
+    private void ThemeToggleButton_OnClick(object sender, RoutedEventArgs e) => ThemeManager.ToggleTheme();
+
+    private void UpdateThemeLabel() => ThemeToggleButton.Content = ThemeManager.OtherThemeName;
+
+    private void ShowProgress()
     {
-        ApiException apiEx => apiEx.Message,
-        InvalidOperationException invEx => invEx.Message,
-        HttpRequestException httpEx => $"Backend erişimi başarısız: {httpEx.Message}",
-        TaskCanceledException => "Sunucu isteği zaman aşımına uğradı. Adres ve firewall erişimini kontrol edin.",
-        _ => $"Giriş yapılamadı: {ex.Message}"
-    };
+        FormPanel.Visibility = Visibility.Collapsed;
+        WindowsProgressPanel.Visibility = Visibility.Visible;
+    }
+
+    private void HideWindowsSignIn()
+    {
+        WindowsPanel.Visibility = Visibility.Collapsed;
+        LoginButton.Style = (Style)FindResource("PrimaryButton");
+    }
+
+    private void ShowError(string? message)
+    {
+        ErrorText.Text = message;
+        ErrorPanel.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ShowInfo(string? message)
+    {
+        InfoText.Text = message;
+        InfoPanel.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+    }
 }

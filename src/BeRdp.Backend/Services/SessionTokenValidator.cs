@@ -7,6 +7,7 @@ namespace BeRdp.Backend.Services;
 public sealed class SessionTokenValidator(AppDbContext dbContext, UserAuthorizationService authorizationService,
     IActiveDirectoryConfigurationService? directoryConfiguration = null, IActiveDirectoryService? directoryService = null)
 {
+    /// <exception cref="DirectoryUnavailableException">Whether the session is still valid cannot be said at the moment.</exception>
     public async Task<bool> ValidateAsync(ClaimsPrincipal principal, CancellationToken cancellationToken)
     {
         if (principal.Identity is not ClaimsIdentity identity ||
@@ -30,12 +31,13 @@ public sealed class SessionTokenValidator(AppDbContext dbContext, UserAuthorizat
                 var config = await directoryConfiguration.GetAsync(cancellationToken);
                 if (!string.IsNullOrWhiteSpace(user.DomainName) &&
                     !ActiveDirectoryIdentity.DomainMatches(user.DomainName, config.DomainName)) return false;
-                var groups = await directoryService.GetUserGroupNamesAsync(user.UserPrincipalName ?? user.Username, config, cancellationToken);
+                var groups = await directoryService.GetUserGroupNamesAsync(
+                    user.Sid ?? user.UserPrincipalName ?? user.Username, config, cancellationToken);
                 foreach (var claim in identity.FindAll("ad_group").ToList()) identity.RemoveClaim(claim);
                 foreach (var group in groups.Distinct(StringComparer.OrdinalIgnoreCase))
                     identity.AddClaim(new Claim("ad_group", group.ToLowerInvariant()));
             }
-            catch (InvalidOperationException) { return false; }
+            catch (InvalidOperationException ex) when (ex is not DirectoryUnavailableException) { return false; }
         }
 
         var isAdmin = await authorizationService.IsAdminAsync(

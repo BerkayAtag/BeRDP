@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS Users (
     IsActiveDirectoryUser INTEGER NOT NULL DEFAULT 0,
     DomainName TEXT NULL,
     UserPrincipalName TEXT NULL,
+    Sid TEXT NULL UNIQUE,
     LastLoginAtUtc TEXT NULL
 );
 

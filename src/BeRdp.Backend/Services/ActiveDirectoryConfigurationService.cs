@@ -9,7 +9,9 @@ namespace BeRdp.Backend.Services;
 public class ActiveDirectoryConfigurationService(
     AppDbContext dbContext,
     IConfiguration configuration,
-    IDataProtectionProvider dataProtectionProvider) : IActiveDirectoryConfigurationService
+    IDataProtectionProvider dataProtectionProvider,
+    IDomainMembership? domainMembership = null,
+    ILogger<ActiveDirectoryConfigurationService>? logger = null) : IActiveDirectoryConfigurationService
 {
     private const string ProtectedPasswordPrefix = "protected:v1:";
     private readonly IDataProtector _passwordProtector =
@@ -55,6 +57,13 @@ public class ActiveDirectoryConfigurationService(
         {
             await UpsertAsync(KeyBindPassword, ProtectedPasswordPrefix + _passwordProtector.Protect(legacyPassword), cancellationToken);
             await dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        // A joined server needs no setup: its own domain is used until someone saves another choice.
+        if (!overrides.ContainsKey(KeyEnabled) && string.IsNullOrWhiteSpace(defaults.DomainName) &&
+            domainMembership?.DnsDomainName is { } joinedDomain)
+        {
+            return new ActiveDirectoryConfiguration { Enabled = true, DomainName = joinedDomain, IsDetected = true };
         }
 
         return new ActiveDirectoryConfiguration
@@ -154,6 +163,10 @@ public class ActiveDirectoryConfigurationService(
         return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     }
 
+    /// <summary>
+    /// A password that cannot be decrypted, for example because the database came from another server, counts as
+    /// missing. The other settings stay readable, so an administrator can sign in and type it again.
+    /// </summary>
     private string? ReadPassword(string? value)
     {
         if (value is null || !value.StartsWith(ProtectedPasswordPrefix, StringComparison.Ordinal))
@@ -167,9 +180,8 @@ public class ActiveDirectoryConfigurationService(
         }
         catch (CryptographicException ex)
         {
-            throw new InvalidOperationException(
-                "AD bind parolası çözülemiyor. Sunucunun DataProtectionKeys yedeğini geri yükleyin.",
-                ex);
+            logger?.LogError(ex, "The stored directory password cannot be decrypted on this server. Enter it again in the console settings.");
+            return null;
         }
     }
 }

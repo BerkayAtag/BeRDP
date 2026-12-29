@@ -4,5 +4,5 @@ namespace BeRdp.Backend.Services;
 
 public interface IJwtTokenService
 {
-    string GenerateToken(User user, bool isAdmin, IReadOnlyList<string>? activeDirectoryGroupNames = null);
+    string GenerateToken(User user, bool isAdmin);
 }

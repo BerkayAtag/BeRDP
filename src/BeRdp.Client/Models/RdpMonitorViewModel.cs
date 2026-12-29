@@ -35,7 +35,7 @@ public sealed class RdpMonitorViewModel : INotifyPropertyChanged
     }
 
     public string DisplayText =>
-        $"Ekran {Id + 1}{(IsPrimary ? " (Ana ekran)" : string.Empty)} - {Width} x {Height} - Konum: {Left}, {Top}";
+        $"Ekran {Id + 1}{(IsPrimary ? " (ana ekran)" : string.Empty)}, {Width} x {Height}";
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
