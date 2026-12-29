@@ -43,7 +43,7 @@ public class ActiveDirectoryController(
         if (newConfiguration.Enabled && !newConfiguration.UseMachineCredentials &&
             string.IsNullOrEmpty(newConfiguration.BindPassword))
         {
-            return BadRequest(new { message = "Bind parolası zorunludur." });
+            return BadRequest(new { message = "Bağlantı parolasını yazın." });
         }
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
@@ -231,7 +231,7 @@ public class ActiveDirectoryController(
         if ((request.Enabled || requireEnabled) &&
             !request.UseMachineCredentials && string.IsNullOrWhiteSpace(request.BindUsername))
         {
-            return "Makine hesabı kullanılmıyorsa bind kullanıcı adı zorunludur.";
+            return "Bağlantı kullanıcısını yazın veya bu sunucunun kendi hesabını seçin.";
         }
 
         return null;

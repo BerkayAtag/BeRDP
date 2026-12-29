@@ -9,6 +9,7 @@ public sealed class ClientSession(LoginResponse login, Func<CancellationToken, T
 {
     private static readonly TimeSpan RenewalInterval = TimeSpan.FromMinutes(1);
     private DateTimeOffset _nextRenewal = DateTimeOffset.MinValue;
+    private Task<bool> _renewal = Task.FromResult(false);
 
     public LoginResponse Login { get; private set; } = login;
     public string Token => Login.Token;
@@ -17,21 +18,30 @@ public sealed class ClientSession(LoginResponse login, Func<CancellationToken, T
     /// <summary>Repeats the call once if the session had expired and could be renewed.</summary>
     public async Task<T> CallAsync<T>(Func<string, Task<T>> call, CancellationToken cancellationToken)
     {
-        try { return await call(Token); }
+        var token = Token;
+        try { return await call(token); }
         catch (ApiException ex) when (ex.StatusCode == HttpStatusCode.Unauthorized)
         {
-            if (!await TryRenewAsync(cancellationToken)) throw;
+            // Another call may have renewed the session while this one was on its way.
+            if (token == Token && !await TryRenewAsync(cancellationToken)) throw;
             return await call(Token);
         }
     }
 
-    public async Task<bool> TryRenewAsync(CancellationToken cancellationToken)
+    /// <summary>Calls that meet the expired session at the same time share one renewal.</summary>
+    public Task<bool> TryRenewAsync(CancellationToken cancellationToken)
     {
-        if (signInAgain is null || clock.GetUtcNow() < _nextRenewal) return false;
+        if (!_renewal.IsCompleted) return _renewal;
+        if (signInAgain is null || clock.GetUtcNow() < _nextRenewal) return Task.FromResult(false);
         _nextRenewal = clock.GetUtcNow() + RenewalInterval;
+        return _renewal = RenewAsync(signInAgain, cancellationToken);
+    }
+
+    private async Task<bool> RenewAsync(Func<CancellationToken, Task<LoginResponse>> signIn, CancellationToken cancellationToken)
+    {
         try
         {
-            var renewed = await signInAgain(cancellationToken);
+            var renewed = await signIn(cancellationToken);
             if (renewed.UserId != Login.UserId) return false;
             Login = renewed;
             return true;

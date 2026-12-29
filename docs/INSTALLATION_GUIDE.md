@@ -253,7 +253,9 @@ Copy-Item 'C:\Program Files\BeRDP\Server\Backend\appsettings.json' "$yedek\Backe
 Copy-Item 'C:\Program Files\BeRDP\Server\AdminConsole\appsettings.json' "$yedek\AdminConsole-appsettings.json"
 ```
 
-Yedek JWT ve AD anahtarlarını içerir, erişimi kısıtlı bir yerde tutun. DPAPI koruması makineye ve servis hesabına bağlıdır; başka sunucuya taşımayı önce pilotta deneyin.
+Yedek JWT ve AD anahtarlarını içerir, erişimi kısıtlı bir yerde tutun.
+
+Verileri başka bir sunucuya taşırsanız kayıtlı AD bağlantı parolası orada okunamaz, çünkü Windows onu eski sunucuya bağlı olarak şifreler. Yerel yönetici hesabıyla konsola girip **Ayarlar** sayfasında parolayı yeniden yazın. BeRDP dizine sunucunun kendi hesabıyla bağlanıyorsa buna gerek yoktur. Taşımayı önce pilotta deneyin.
 
 ### 2. Önce sunucuyu, sonra istemcileri kurun
 

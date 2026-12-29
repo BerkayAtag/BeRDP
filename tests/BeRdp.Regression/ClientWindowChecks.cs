@@ -19,6 +19,7 @@ static class ClientWindowChecks
         ThemeManager.ApplyTheme(AppTheme.Light, persist: false);
         await ConnectAsync(app, check);
         await SettingsAsync(app, check);
+        await DisplayAsync(app, check);
         await ExpiredSessionAsync(app, check);
     }, error => check(false, error));
 
@@ -97,6 +98,27 @@ static class ClientWindowChecks
         };
         window.ShowDialog();
         check(window.SelectedOptions is { SignInMethod: RdpSignInMethod.AlwaysAsk, UseCustomDevices: true }, "The settings of a machine are saved as chosen");
+        await Until(() => !app.Windows.OfType<MachineSettingsWindow>().Any());
+    }
+
+    private static async Task DisplayAsync(Application app, Action<bool, string> check)
+    {
+        // All screens were chosen at the desk; the laptop is now on its own.
+        MachineRdpLocalResourceOptions Save(bool inWindow)
+        {
+            var window = new MachineSettingsWindow("Muhasebe", new MachineRdpLocalResourceOptions { UseAllMonitors = true },
+                new SavedAccount(() => null, _ => Task.CompletedTask, () => { }));
+            window.Loaded += (_, _) =>
+            {
+                if (inWindow) Find<CheckBox>(window).Single(x => x.Content is "Pencerede aç (tek ekran)").IsChecked = true;
+                Click(window, "Kaydet");
+                window.Close();
+            };
+            window.ShowDialog();
+            return window.SelectedOptions;
+        }
+        check(Save(inWindow: false).UseAllMonitors, "The choice for all screens is kept while only one is connected");
+        check(Save(inWindow: true) is { UseCustomResolution: true, UseAllMonitors: false }, "Opening in a window replaces the choice for all screens");
         await Until(() => !app.Windows.OfType<MachineSettingsWindow>().Any());
     }
 

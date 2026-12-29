@@ -55,7 +55,7 @@ public static class RdpDisplaySettings
         if (options.UseCustomResolution &&
             (options.UseAllMonitors || selected.Count != 1))
         {
-            throw new InvalidOperationException("Özel çözünürlük yalnızca tek monitör seçiminde kullanılabilir.");
+            throw new InvalidOperationException("Pencerede açmak için tek ekran seçin.");
         }
         if (options.UseCustomResolution &&
             (options.DesktopWidth is < 200 or > 8192 || options.DesktopHeight is < 200 or > 8192))

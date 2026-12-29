@@ -5,6 +5,7 @@ using BeRdp.Backend.Controllers;
 using BeRdp.Backend.Data;
 using BeRdp.Backend.Dtos.Auth;
 using BeRdp.Backend.Dtos.Requests;
+using BeRdp.Backend.Dtos.Responses;
 using BeRdp.Backend.Models;
 using BeRdp.Backend.Services;
 using Microsoft.AspNetCore.DataProtection;
@@ -29,6 +30,7 @@ static class SecurityChecks
         Groups(check);
         await LoginAnswersAsync(check);
         await BindPasswordAsync(check);
+        await UnreadableBindPasswordAsync(check);
         ClientSetup(check);
     }
 
@@ -205,6 +207,43 @@ static class SecurityChecks
         check(await controller.TestConnection(Request(domain: "new.example", password: "Typed-again"), CancellationToken.None) is OkObjectResult &&
               world.Directory.LastTested?.BindPassword == "Typed-again",
             "A new server works once its bind password is typed");
+    }
+
+    /// <summary>
+    /// Windows ties the protection keys to one installation, so a password that another server stored stays unreadable
+    /// here, even with a backup of the keys. Everything else has to keep working until it is typed again.
+    /// </summary>
+    private static async Task UnreadableBindPasswordAsync(Action<bool, string> check)
+    {
+        using var world = new World();
+        await new ActiveDirectoryConfigurationService(world.Database, world.Configuration, new EphemeralDataProtectionProvider()).SaveAsync(
+            new ActiveDirectoryConfiguration
+            {
+                Enabled = true, DomainName = "corp.example", UseMachineCredentials = false,
+                BindUsername = "svc-bind@corp.example", BindPassword = "Stored-bind-password"
+            }, CancellationToken.None);
+        world.Database.Users.Add(new User { Username = "local01", DisplayName = "Local", PasswordHash = BCrypt.Net.BCrypt.HashPassword("Local-password-123") });
+        world.Database.SaveChanges();
+        check(await world.Login("local01", "Local-password-123") is OkObjectResult,
+            "A stored directory password that cannot be read does not lock out the local administrator");
+
+        var controller = new ActiveDirectoryController(world.DirectoryConfiguration, world.Directory, world.Database)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+        check((await controller.GetConfiguration(CancellationToken.None)).Result is OkObjectResult { Value: ActiveDirectoryConfigResponse
+              { Enabled: true, DomainName: "corp.example", BindUsername: "svc-bind@corp.example", HasBindPassword: false } },
+            "The console still shows the other directory settings and asks for the password");
+        var request = new UpsertActiveDirectoryConfigRequest
+        {
+            Enabled = true, DomainName = "corp.example", UseMachineCredentials = false, BindUsername = "svc-bind@corp.example"
+        };
+        check((await controller.SaveConfiguration(request, CancellationToken.None)).Result is BadRequestObjectResult,
+            "The settings cannot be saved without the password that is missing");
+        request.BindPassword = "Typed-again";
+        check((await controller.SaveConfiguration(request, CancellationToken.None)).Result is OkObjectResult &&
+              (await world.DirectoryConfiguration.GetAsync(CancellationToken.None)).BindPassword == "Typed-again",
+            "Typing the password once more repairs the connection to the directory");
     }
 
     internal static string Describe(IActionResult? result) => result switch

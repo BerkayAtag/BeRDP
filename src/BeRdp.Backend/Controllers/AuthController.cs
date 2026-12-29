@@ -52,8 +52,8 @@ public class AuthController(
         }
 
         var (local, isExactLocal) = await LoginIdentityResolver.FindLocalUserAsync(dbContext, identifier, cancellationToken);
-        var configuration = await activeDirectoryConfigurationService.GetAsync(cancellationToken);
-        if (configuration.Enabled && !isExactLocal)
+        // Local accounts never depend on the directory; they are the way in when it is broken.
+        if (!isExactLocal && await activeDirectoryConfigurationService.GetAsync(cancellationToken) is { Enabled: true } configuration)
         {
             try
             {

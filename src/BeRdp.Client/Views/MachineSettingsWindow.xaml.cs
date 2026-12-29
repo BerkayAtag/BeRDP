@@ -168,10 +168,13 @@ public partial class MachineSettingsWindow : Window
 
     private void DisplaySelection_OnChanged(object sender, RoutedEventArgs e)
     {
-        if (_displayReady)
+        if (!_displayReady) return;
+        // A window opens on one screen, so the two choices replace each other. With one screen connected only one of them is visible.
+        if (CustomResolutionCheckBox.IsChecked == true && UseAllMonitorsCheckBox.IsChecked == true)
         {
-            UpdateDisplayControls();
+            (sender == CustomResolutionCheckBox ? UseAllMonitorsCheckBox : CustomResolutionCheckBox).IsChecked = false;
         }
+        UpdateDisplayControls();
     }
 
     private void UpdateDisplayControls()

@@ -86,7 +86,7 @@ window.runBeRdpAdminRegression = async function () {
   const matching = (items, query, ...fields) => items.filter(item =>
     fields.some(field => String(item[field] ?? "").toLocaleLowerCase("tr").includes((query ?? "").toLocaleLowerCase("tr"))));
   const page = (items, query) => {
-    const size = Number(query.get("pageSize"));
+    const size = Math.min(query.get("pageSize"), 500);
     return { items: items.slice((query.get("page") - 1) * size, query.get("page") * size), totalCount: items.length, page: Number(query.get("page")), pageSize: size };
   };
   const answer = ({ method, path, query, body }) => {
@@ -95,7 +95,7 @@ window.runBeRdpAdminRegression = async function () {
     switch (`${method} ${path.replace(/\/(m|u|g)-[^/]+/, "/*")}`) {
       case "GET /login/options": return [200, { windowsSso: server.windowsSso }];
       case "POST /login": case "POST /login/windows": return [200, server.account];
-      case "GET /machines": return [200, found];
+      case "GET /machines": return [200, found.slice(query.get("skip")).slice(0, query.get("take"))];
       case "GET /admin/machines": return [200, page(found, query)];
       case "GET /admin/machines/*": {
         const { users, groups, ...machine } = server.machines.find(x => x.id === id);
@@ -275,6 +275,31 @@ window.runBeRdpAdminRegression = async function () {
       refresh();
       await wait(30);
       check(sent("GET", "/admin/machines").length === 1, "The list does not refresh behind an open form");
+    });
+
+    await scenario("Long list", async () => {
+      const showAll = async (list, more) => {
+        const rows = $(list).children;
+        await until(() => rows.length === 100, "the first rows");
+        while (shown($(more))) {
+          const before = rows.length;
+          $(more).click();
+          await until(() => rows.length > before, `more than ${before} rows`);
+        }
+        return new Set(Array.from(rows, line => line.dataset.id)).size;
+      };
+      await signIn();
+      server.machines = Array.from({ length: 1201 }, (_, i) => ({ id: `m-x${i}`, name: `PC${i}`, rdpHostName: `pc${i}.corp.example`,
+        ipAddress: "198.51.100.1", rdpPort: 3389, isOnline: true, users: [], groups: [] }));
+      refresh();
+      check(await showAll("#machineList", "#moreMachinesButton") === 1201, "An administrator can open all machines, however many there are");
+      server.users.push(...Array.from({ length: 1198 }, (_, i) => domainUser(`u-x${i}`, `user${i}`, `User ${i}`)));
+      $("[data-page=users]").click();
+      check(await showAll("#userList", "#moreUsersButton") === 1201, "An administrator can open all users, however many there are");
+      await signOut();
+      await signIn(viewer);
+      refresh();
+      check(await showAll("#machineList", "#moreMachinesButton") === 1201, "Read-only access can open all machines, however many there are");
     });
 
     await scenario("Empty list", async () => {
@@ -552,6 +577,11 @@ window.runBeRdpAdminRegression = async function () {
       await signIn({ isActiveDirectoryUser: true });
       await open("settings", () => $("#directoryDomain").value !== "");
       check(!shown($("#passwordForm")), "Domain accounts change their password in Windows, not here");
+      await signOut();
+      server.directory = { ...server.directory, isDetected: false, useMachineCredentials: false, bindUsername: "svc-bind@corp.example", hasBindPassword: false };
+      await signIn();
+      await open("settings", () => $("#directoryDomain").value !== "");
+      check(read("#directoryStatus").includes("parola") && shown($("#directoryBindPassword")), "A connection password that the server can no longer read is asked for again");
     });
 
     await scenario("Read-only access", async () => {

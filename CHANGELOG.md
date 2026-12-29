@@ -16,6 +16,7 @@ Yönetim konsolu
 - Kişi başına tek yetki: kullanıcı, görüntüleyici veya yönetici.
 - Belgelenen reverse proxy düzeninde konsol adresi ve CORS ayarı gerekmez.
 - Son giriş zamanları yerel saatle doğru gösterilir. "Tarayıcıda aç" yalnız çalışacağı yerde görünür.
+- Başka sunucuya taşınan bir kurulumda okunamayan AD bağlantı parolası Ayarlar'da yeniden yazılabilir. 1.8.0'da bu ayarlar açılmıyordu.
 
 Güvenlik
 - .NET 10.0.16 ve güncel paketler. Yüksek veya kritik bilinen açığı olan paket ya da eski .NET artık derlemeyi durdurur.

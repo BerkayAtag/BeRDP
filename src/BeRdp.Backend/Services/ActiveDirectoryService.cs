@@ -184,7 +184,7 @@ public class ActiveDirectoryService(ILogger<ActiveDirectoryService> logger) : IA
         if (!configuration.UseMachineCredentials &&
             (string.IsNullOrWhiteSpace(configuration.BindUsername) || string.IsNullOrEmpty(configuration.BindPassword)))
         {
-            throw new InvalidOperationException("Bind kullanıcı adı ve parola zorunludur.");
+            throw new InvalidOperationException("Active Directory için bağlantı kullanıcısı veya parolası eksik. Konsoldaki Ayarlar sayfasında tamamlayın.");
         }
     }
 

@@ -209,6 +209,13 @@ function openPage(name) {
   return run(pages[name]);
 }
 
+/** The first `size` records of a list. The server hands out at most MAX_PAGE_SIZE of them at a time. */
+async function readFromStart(find, text, size) {
+  const pageSize = Math.min(size, MAX_PAGE_SIZE);
+  const pages = await Promise.all(Array.from({ length: size / pageSize }, (_, index) => find(text, index + 1, pageSize)));
+  return { items: pages.flatMap(page => page.items), totalCount: pages[0].totalCount };
+}
+
 /** A searchable list that grows on demand. It is always read from the start, so rows never repeat or go missing. */
 function createList({ rows, count, empty, more, search, find, row, emptyText }) {
   let size = PAGE_SIZE;
@@ -217,12 +224,12 @@ function createList({ rows, count, empty, more, search, find, row, emptyText }) 
   const list = {
     async load() {
       const current = ++turn;
-      const { items, totalCount } = await find(search.value.trim(), size);
+      const { items, totalCount } = await readFromStart(find, search.value.trim(), size);
       if (current !== turn) return;
       count.textContent = totalCount ?? items.length;
       empty.hidden = items.length > 0;
       empty.textContent = search.value.trim() ? "Aramanızla eşleşen kayıt bulunamadı." : emptyText();
-      more.hidden = size >= MAX_PAGE_SIZE || (totalCount === undefined ? items.length < size : items.length >= totalCount);
+      more.hidden = totalCount === undefined ? items.length < size : items.length >= totalCount;
       // An unchanged list stays as it is: the periodic refresh must not disturb what someone is doing in it.
       const content = JSON.stringify(items);
       if (content === shown) return;
@@ -246,7 +253,7 @@ function createList({ rows, count, empty, more, search, find, row, emptyText }) 
   };
   onSearch(search, () => session && run(list.load));
   more.addEventListener("click", () => {
-    size += PAGE_SIZE;
+    size += size < MAX_PAGE_SIZE ? PAGE_SIZE : MAX_PAGE_SIZE;
     run(list.load);
   });
   return list;
@@ -256,9 +263,9 @@ function createList({ rows, count, empty, more, search, find, row, emptyText }) 
 
 const machines = createList({
   rows: ui.machineList, count: ui.machineCount, empty: ui.machineEmpty, more: ui.moreMachinesButton, search: ui.machineSearch,
-  find: async (search, size) => session.isAdmin
-    ? request(`/admin/machines?${query({ page: 1, pageSize: size, search })}`)
-    : { items: await request(`/machines?${query({ skip: 0, take: size, assignedOnly: false, search })}`) },
+  find: async (search, page, pageSize) => session.isAdmin
+    ? request(`/admin/machines?${query({ page, pageSize, search })}`)
+    : { items: await request(`/machines?${query({ skip: (page - 1) * pageSize, take: pageSize, assignedOnly: false, search })}`) },
   row: machineRow,
   emptyText: () => !session.isAdmin ? "Henüz makine yok."
     : directory.enabled ? "Henüz makine yok. “Makine ekle” ile başlayın."
@@ -473,7 +480,7 @@ const accessPicker = createPicker({
 
 const users = createList({
   rows: ui.userList, count: ui.userCount, empty: ui.userEmpty, more: ui.moreUsersButton, search: ui.userSearch,
-  find: (search, size) => request(`/admin/users?${query({ page: 1, pageSize: size, search })}`),
+  find: (search, page, pageSize) => request(`/admin/users?${query({ page, pageSize, search })}`),
   row: userRow,
   emptyText: () => ""
 });
@@ -590,7 +597,9 @@ async function loadDirectory() {
 
 function showDirectory(settings) {
   directory = settings;
+  const passwordLost = settings.enabled && !settings.useMachineCredentials && !settings.hasBindPassword;
   ui.directoryStatus.textContent = !settings.enabled ? "Kapalı: yalnız yerel hesaplar girebilir."
+    : passwordLost ? "Domain hesapları şu anda giremiyor: bağlantı parolası bu sunucuda okunamıyor. Yeniden yazıp kaydedin."
     : settings.isDetected ? `${settings.domainName} kullanılıyor. Sunucunun domaini kendiliğinden bulundu.`
     : `${settings.domainName} kullanılıyor.`;
   ui.directoryEnabled.checked = settings.enabled;

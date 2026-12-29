@@ -150,6 +150,22 @@ static class ClientSignInChecks
         check(await FailsAsync<ApiException>(() => session.CallAsync<string>(_ => throw new ApiException(HttpStatusCode.Unauthorized, "expired"), CancellationToken.None)) is not null,
             "A call that stays refused is reported");
 
+        // Connecting and the periodic refresh can meet the same expired session at the same moment.
+        static Task<string> Answer(string token) =>
+            token == "second" ? Task.FromResult(token) : Task.FromException<string>(new ApiException(HttpStatusCode.Unauthorized, "expired"));
+        var signIn = new TaskCompletionSource<LoginResponse>();
+        logins = 0;
+        var shared = new ClientSession(Login("first"), _ => { logins++; return signIn.Task; }, clock);
+        var calls = new[] { shared.CallAsync(Answer, CancellationToken.None), shared.CallAsync(Answer, CancellationToken.None) };
+        signIn.SetResult(Login("second"));
+        check(await FailsAsync<ApiException>(() => Task.WhenAll(calls)) is null && logins == 1, "Calls that meet the expired session together wait for the same sign-in");
+        var answer = new TaskCompletionSource<string>();
+        var overtaken = new ClientSession(Login("first"), _ => Task.FromResult(Login("second")), clock);
+        var slow = overtaken.CallAsync(token => token == "first" ? answer.Task : Answer(token), CancellationToken.None);
+        await overtaken.CallAsync(Answer, CancellationToken.None);
+        answer.SetException(new ApiException(HttpStatusCode.Unauthorized, "expired"));
+        check(await FailsAsync<ApiException>(() => slow) is null, "A refusal that arrives after the renewal is repeated with the new session");
+
         var switched = new ClientSession(Login("first"), _ => Task.FromResult(Login("other", Guid.NewGuid())), clock);
         check(!await switched.TryRenewAsync(CancellationToken.None) && switched.Token == "first", "A renewal never switches to another person");
         var offline = new ClientSession(Login("first"), _ => throw new HttpRequestException("offline"), clock);
