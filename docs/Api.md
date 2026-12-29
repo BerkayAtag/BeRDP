@@ -188,4 +188,4 @@ Son yerel yönetici silinemez ve yetkisi kaldırılamaz. Yönetici kendi hesabı
 - İstemci adresi `X-Forwarded-For` başlığından yalnız aynı sunucudaki proxy için ve yalnız son değerden alınır.
 - `Security:AllowedIpAddresses` doluysa yalnız listedeki istemci adresleri yanıt alır.
 - Tarayıcıdan yalnız HTTPS adresleri ve sunucunun kendisi kabul edilir (`Cors:AllowedOrigins`). Listedeki uzak `http://` adresleri yok sayılır ve günlüğe uyarı yazılır.
-- `GET` dışındaki her istek olay günlüğüne kişi, adres, işlem ve sonuç olarak yazılır. İçerik yazılmaz.
+- Girişler ve giriş yapmış kişilerin `GET` dışındaki istekleri olay günlüğüne hesap adı, adres, işlem ve sonuç olarak yazılır. İçerik yazılmaz.

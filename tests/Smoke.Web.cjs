@@ -67,6 +67,11 @@ async function securityChecks(token) {
 // A console file as a proxy fetches it for a browser that opened the given host name.
 const consoleFile = (file, host) => new Promise((resolve, reject) => http.get({ host: '127.0.0.1', port: 5517, path: file, headers: { Host: host } },
   response => { let body = ''; response.on('data', part => { body += part; }).on('end', () => resolve({ headers: response.headers, body })); }).on('error', reject));
+let serverLog = '';
+async function logged(pattern) {
+  for (let i = 0; i < 50 && !pattern.test(serverLog); i++) await new Promise(r => setTimeout(r, 100));
+  return pattern.test(serverLog);
+}
 async function ready(url) {
   for (let i = 0; i < 100; i++) {
     try { if ((await fetch(url)).ok) return; } catch {}
@@ -76,7 +81,8 @@ async function ready(url) {
 }
 (async () => {
   try {
-    children.push(spawn('dotnet', [dll, '--urls', 'http://127.0.0.1:5501'], { cwd: backend, env, windowsHide: true, stdio: 'ignore' }));
+    children.push(spawn('dotnet', [dll, '--urls', 'http://127.0.0.1:5501'], { cwd: backend, env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }));
+    children[0].stdout.on('data', part => { serverLog += part; });
     children.push(spawn('dotnet', [path.join(portal, 'bin/Release/net10.0/BeRdp.AdminConsole.dll'), '--urls', 'http://127.0.0.1:5517'],
       { cwd: portal, env: { ...env, AdminConsole__BackendBaseUrl: 'http://127.0.0.1:5501' }, windowsHide: true, stdio: 'ignore' }));
     await Promise.all([ready('http://127.0.0.1:5501/health'), ready('http://127.0.0.1:5517/health')]);
@@ -98,6 +104,8 @@ async function ready(url) {
     await api('/machines/' + machine.body.id, token, 'PUT', { ...data, entitledUserIds: [] });
     check((await api('/machines/' + machine.body.id, member)).status === 404, 'Revoked assignment blocks next native launch lookup');
     check((await api('/users/' + login.body.userId + '/role', token, 'PUT', { isAdmin: false, canAccessAdminConsole: false })).status === 400, 'Last local administrator is protected');
+    await api('/machines/' + machine.body.id + '/browser-session', member, 'POST');
+    check(await logged(/qa-member from \S+: POST \/machines\/\S+\/browser-session -> 403/), 'The audit trail names the account, which only one person has, and not the display name');
     await securityChecks(token);
     // Documentation screenshots come from Screenshots.Web.cjs; smoke captures stay in the temp folder.
     const screenshotDir = path.join(temp, 'screenshots'); fs.mkdirSync(screenshotDir, { recursive: true });

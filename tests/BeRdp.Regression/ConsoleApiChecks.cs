@@ -131,7 +131,8 @@ static class ConsoleApiChecks
             var http = new DefaultHttpContext();
             http.Request.Method = method;
             http.Request.Path = path;
-            if (user is not null) http.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, user)], "regression"));
+            // The session of JwtTokenService: the display name is what the person is called, not who it is.
+            if (user is not null) http.User = new ClaimsPrincipal(new ClaimsIdentity([new Claim(ClaimTypes.Name, "Ayşe Yılmaz"), new Claim("username", user)], "regression"));
             var context = new ActionContext(http, new RouteData(), new ActionDescriptor());
             var filters = new List<IFilterMetadata>();
             await new AuditFilter(log).OnActionExecutionAsync(
@@ -145,7 +146,7 @@ static class ConsoleApiChecks
         check(log.Lines.Count == 0, "Reading is not written to the audit trail");
         await RunAsync("POST", "/users", 201);
         check(log.Lines.Single() is var line && line.Contains(@"corp.example\yonetici") && line.Contains("POST /users") && line.Contains("201"),
-            "Every change is recorded with the person, the action and the result");
+            "Every change is recorded with the unique name of the person, the action and the result");
         check(!log.Lines.Single().Contains("Never-in-the-log"), "Request contents, such as passwords, are never recorded");
         await RunAsync("POST", "/login", 401, user: null);
         check(log.Lines.Last().Contains("POST /login") && log.Lines.Last().Contains("401"), "Refused sign-ins are recorded as well");

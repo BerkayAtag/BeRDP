@@ -28,7 +28,7 @@ public sealed class AuditFilter(ILogger<AuditFilter> logger) : IAsyncActionFilte
             };
         var user = executed.Result is ObjectResult { Value: LoginResponse signedIn }
             ? signedIn.Username
-            : context.HttpContext.User.Identity?.Name ?? "-";
+            : context.HttpContext.User.FindFirst("username")?.Value ?? "-";
         logger.LogInformation("{User} from {Address}: {Method} {Path} -> {Status}",
             user, context.HttpContext.Connection.RemoteIpAddress, request.Method, request.Path.Value, status);
     }

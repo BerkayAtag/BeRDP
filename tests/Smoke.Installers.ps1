@@ -95,6 +95,11 @@ try {
     $adminLogin = Invoke-WebRequest 'http://127.0.0.1:5001/login' -Method Post -ContentType 'application/json' -Body (@{ username = 'ci-admin'; password = $adminPassword } | ConvertTo-Json) -SkipHttpErrorCheck
     if ($adminLogin.StatusCode -ne 200 -or -not ($adminLogin.Content | ConvertFrom-Json).canAccessAdminConsole) { throw 'Bootstrapped administrator cannot sign in to the console' }
     Write-Host 'PASS setup-style first administrator bootstrap signs in with console access'
+    # The installation guide tells administrators to read the audit trail with this query.
+    $audit = (Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'BeRdp.Backend' } -MaxEvents 50).Message -join "`n"
+    if ($audit -notmatch 'ci-admin from \S+: POST /login -> 200' -or $audit -notmatch '- from \S+: POST /login -> 401') { throw "The Windows event log does not show the sign-ins: $audit" }
+    if ($audit.Contains($adminPassword) -or $audit.Contains('Admin123!')) { throw 'The Windows event log contains a password' }
+    Write-Host 'PASS the Windows event log shows who signed in and no password'
     $configurationPath = Join-Path $testRoot 'Server/Backend/appsettings.json'
     $before = Get-Content -LiteralPath $configurationPath -Raw | ConvertFrom-Json
     Run-Setup "$output/BeRDP.Server.Setup.exe" ($common + @('/SSO=0',"/DIR=`"$testRoot/Server`"", "/LOG=`"$testRoot/upgrade.log`""))

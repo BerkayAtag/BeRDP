@@ -215,7 +215,7 @@ Domain kullanıcıları atanmış makineyi konsoldan Apache Guacamole ile taray�
 
 ## Denetim kaydı ve günlükler
 
-Girişler ve değişiklik isteklerinin tümü Windows'un **Application** olay günlüğüne `BeRdp.Backend` kaynağıyla yazılır: kim, hangi adresten, hangi işlem ve sonucu. İstek içerikleri, parolalar ve oturum anahtarları yazılmaz.
+Girişler ve giriş yapmış kişilerin değişiklik istekleri Windows'un **Application** olay günlüğüne `BeRdp.Backend` kaynağıyla yazılır: hangi hesap, hangi adresten, hangi işlem ve sonucu. İstek içerikleri, parolalar ve oturum anahtarları yazılmaz. Başarısız girişte yazılan ad da kaydedilmez, çünkü kullanıcılar bazen bu alana parolasını yazar.
 
 ```powershell
 Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'BeRdp.Backend' } -MaxEvents 50 |
