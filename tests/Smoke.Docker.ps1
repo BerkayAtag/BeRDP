@@ -1,4 +1,4 @@
-param([string]$Image = 'mcr.microsoft.com/dotnet/aspnet:10.0.14')
+param([string]$Image = 'mcr.microsoft.com/dotnet/aspnet:10.0.16')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $qa = Join-Path ([IO.Path]::GetTempPath()) ('BeRDP-Docker-' + [Guid]::NewGuid().ToString('N'))

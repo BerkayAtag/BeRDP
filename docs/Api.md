@@ -1,374 +1,191 @@
-# BeRDP API Dokümantasyonu
+# BeRDP API
 
-Production: `https://berdp.example.test/api`; service loopback: `http://127.0.0.1:5001`. Remote HTTP is rejected.
+- Yayın adresi: `https://berdp.example.test/api`
+- Sunucunun kendisinde: `http://127.0.0.1:5001`. Başka bilgisayardan gelen HTTP isteği `400` ile reddedilir.
+- Geliştirme ortamında Swagger: `http://localhost:5001/swagger`. Kurulu sunucuda kapalıdır.
 
-## Kimlik Doğrulama
+## Oturum
 
-- Endpoint: `POST /login`
-- Korumalı endpointler için:
+Korunan her istek girişte alınan anahtarı taşır:
 
 ```http
 Authorization: Bearer {token}
 ```
 
-## Ana Endpointler
+- Anahtar varsayılan olarak 480 dakika geçerlidir (`Jwt:ExpiresMinutes`).
+- Hesabın durumu, konsol yetkisi ve AD grupları **her istekte** yeniden okunur. Hesabı kapatmak, silmek veya grubundan çıkarmak bir sonraki istekte geçerlidir. AD'ye ulaşılamazsa domain kullanıcısının isteği `401` ile reddedilir.
+- Parola değişikliği, AD ayarının kaydedilmesi ve hesabın silinmesi eski anahtarları geçersiz kılar.
 
-Korumalı çağrılarda başlık biçimi `Authorization: Bearer <token>` olmalıdır.
-Parola/kayıtlı AD kimliği değişikliği security-stamp üzerinden oturumları iptal
-edebilir; yalnız setup sürümünün değişmesi token iptali anlamına gelmez.
+Hata yanıtları `message` alanında Türkçe açıklama taşır. Programın ayırt etmesi gereken durumlarda ayrıca `code` bulunur:
+
+| HTTP | `code` | Anlamı |
+|---|---|---|
+| 400 | `wrong_password` | RDP için yazılan domain parolası doğrulanamadı |
+| 401 | `session_expired` | Anahtar geçersiz, iptal edilmiş veya süresi dolmuş |
+| 401 | `kerberos_required` | Windows ile girişte Kerberos dışında bir yöntem kullanıldı |
+| 403 | `no_access` | Kimlik doğru, ama BeRDP'de yetki yok |
+| 403 | `admin_required` | İşlem yönetici yetkisi ister |
+| 429 | `too_many_attempts` | Çok fazla yanlış parola; açıklama bekleme süresini söyler |
+| 503 | `sso_disabled` | Windows ile giriş bu sunucuda kapalı |
+| 503 | `directory_unavailable` | AD'ye ulaşılamıyor |
+
+1 MB'tan büyük istek gövdesi `413` ile reddedilir.
+
+## Giriş
+
+### `GET /login/options`
+
+Anonimdir. `{ "windowsSso": true }` döner.
 
 ### `POST /login`
 
-Lokal veya AD kaynaklı kullanıcı login. Kullanıcı adı üç biçimde kabul edilir:
+```json
+{ "username": "EXAMPLE\\user01", "password": "..." }
+```
 
-| Biçim | Örnek |
-|-------|-------|
-| Düz kullanıcı adı (SAM) | `user01` |
-| Domain öneki (NetBIOS veya DNS) | `EXAMPLE\user01`, `example.test\user01` |
-| UPN (NetBIOS veya DNS soneki) | `user01@example.test`, `user01@EXAMPLE` |
+Kullanıcı adı `user01`, `EXAMPLE\user01`, `example.test\user01`, `user01@example.test` veya `user01@EXAMPLE` biçiminde yazılabilir. Yerel bir hesabın adı tam olarak yazıldıysa yerel hesap denetlenir. Diğer durumlarda önce AD'ye, ardından eşleşen yerel hesaba bakılır.
 
-Çözümleme sırası:
-
-1. Tam kullanıcı adı veya kayıtlı UPN eşleşmesi.
-2. Domain öneki/UPN soneki ile AD domain eşleşmesi (`EXAMPLE` ve `example.test` eşdeğerdir; farklı FQDN'ler eşleşmez).
-3. Yerel hesap eşleşmesi (domain öneki/UPN soneki ile de adreslenebilir).
-
-Kurallar:
-
-- Parola her biçimde zorunludur ve doğrulanır.
-- Aynı düz kullanıcı adı birden fazla AD domaininde varsa `400 Bad Request` döner; `domain\kullanıcı` veya UPN istenir.
-- Hatalı kimlik/parola `401`, AD altyapısı kullanılamıyorsa `503` döner.
-- Aynı IP'den dakikada en fazla **60** giriş denemesi yapılabilir; aşımda `429` döner. Limit `appsettings.json` içindeki `Security:LoginRateLimitPerMinute` ile 10–600 arasında değiştirilebilir (paylaşımlı NAT/VDI çıkışları için yüksek tutulmalıdır).
-- Başarılı login, `CanAccessAdminConsole = false` olsa bile token döndürür. Konsol erişimi Admin Console arayüzü ve korumalı yönetim endpoint'lerinde kontrol edilir; masaüstü istemcisi bu token ile çalışır.
-- `canAccessAdminConsole` ve `consoleRole` yanıtta döner. Konsol yetkisi her istekte veritabanından yeniden okunur; yetki kaldırıldığında eski token bir sonraki istekte yetkisiz sayılır.
-
-Response:
+- Yanlış parola, bilinmeyen kullanıcı ve yabancı domain aynı `401` yanıtını alır.
+- Bir hesap için aynı adresten beş, bütün adreslerden toplam 25 yanlış parola 15 dakikalık bekleme (`429`) başlatır. Ayrıca bir adresten dakikada en fazla 60 giriş isteği kabul edilir (`Security:LoginRateLimitPerMinute`, 10–600).
+- Konsolda kayıtlı olmayan domain kullanıcısı, üyesi olduğu gruba makine veya yönetici yetkisi verilmişse ilk girişte kaydedilir. Verilmemişse `403 no_access` alır ve kaydı oluşmaz.
+- Konsol yetkisi olmayan kullanıcı da anahtar alır, masaüstü uygulaması bununla çalışır.
 
 ```json
 {
   "userId": "guid",
-  "username": "corp\\j.doe",
-  "displayName": "John Doe",
+  "username": "example.test\\user01",
+  "displayName": "Örnek Kullanıcı",
   "isAdmin": false,
   "isActiveDirectoryUser": true,
-  "rdpUsername": "j.doe@corp.local",
-  "token": "jwt-token",
-  "lastLoginAtUtc": "2026-06-15T09:00:00Z",
-  "canAccessAdminConsole": true,
+  "rdpUsername": "user01@example.test",
+  "token": "jwt",
+  "lastLoginAtUtc": "2026-12-29T09:00:00Z",
+  "canAccessAdminConsole": false,
   "consoleRole": "Standard"
 }
 ```
 
-### `GET /machines`
-
-`isOnline`, backend'den hedefin `rdpPort` TCP portuna erişimdir; ICMP/ping değildir.
-İstemci tüm sayfaları `skip`/`take` kullanarak çeker.
-
-Konsol erişimi olmayan kullanıcı yalnız atanmış makineleri görür. Konsol yetkisi olanlar envanteri okuyabilir; `assignedOnly=true` herkes için atama filtresi uygular.
-AD kullanıcıları için bireysel atamaya ek olarak AD grup entitlement’ları da dikkate alınır.
-Filtre parametreleri:
-
-- `search`
-- `skip`
-- `take`
-- `assignedOnly=true`: admin için de yalnız kendi bireysel/grup atamalarını
-  döndürür. Standart kullanıcı bu parametre olmadan da daima filtrelenir.
-
-Response alanlarında `assignedUserCount` yanında `assignedAdGroupCount` da döner.
-Atama sayıları ve atanmış kullanıcı/grup adları yalnız konsol yetkisi olan
-kullanıcılara gönderilir; yalnız masaüstü kullanıcıları için bu alanlar boştur.
-`rdpHostName`, Windows SSO için kullanılan tam DNS adıdır; `ipAddress` TCP
-erişilebilirlik kontrolünde kullanılır.
-
 ### `POST /login/windows`
 
-Server Setup `/SSO=1` ile etkinleştirilen Windows Negotiate endpoint'i.
-Parola/Hello PIN payload'u almaz. Windows SID AD'de çözümlenir; kayıtlı domain
-(NetBIOS veya DNS) ve tam UPN/canonical SAM hesabı tekil eşleşirse normal login
-response'u döner. Konsol erişimi olmayan kullanıcılar da masaüstü istemcisi için
-token alır; konsol yetkisi ayrıca denetlenir. Kapalı platform/özellik için `503`,
-eşleşmeyen kullanıcı için `403`, Windows kimliği doğrulanmadığında Negotiate
-challenge (`401`) döner. Chrome/Edge istekleri `credentials: "include"` kullanır;
-uygun tarayıcı integrated-auth ilkeleri, DNS/SPN ve kesin CORS origin izinleri
-gerekir.
+Gövdesi yoktur. `Authorization: Negotiate <bilet>` başlığındaki tek Kerberos biletiyle giriş yapar ve `POST /login` ile aynı yanıtı döner. Kullanıcı Windows güvenlik kimliğiyle (SID) bulunur. NTLM kabul edilmez. Bilet yoksa Negotiate isteyen bir `401` döner. Windows kimliği yalnız bu adreste kabul edilir ve bağlantıda saklanmaz, bu yüzden proxy'nin bağlantıları paylaşması kimlikleri karıştırmaz. Tarayıcılar isteği `credentials: "include"` ile göndermelidir.
 
-### `POST /machines` (Admin)
+### `POST /account/password`
 
-Makine ekler.
+Yerel hesabın kendi parolasını değiştirir: `{ "currentPassword": "...", "newPassword": "..." }`. Yeni parola en az 14 karakter, UTF-8 olarak en fazla 72 byte olmalıdır. Domain parolası burada değiştirilemez.
 
-Makine eklenirken entitlement aynı request içinde verilebilir:
+## RDP girişi
+
+Bu uçlar yalnız giriş yapmış kullanıcının kendi hesabı hakkında yanıt verir.
+
+| Uç | Yanıt |
+|---|---|
+| `GET /account/rdp-sign-in` | `{ "username", "passwordVersion", "sid" }`. `passwordVersion`, domain parolası değişince değişir. Yerel hesapta üç alan da `null` olur. |
+| `POST /account/rdp-sign-in/verify` | Gövde `{ "password": "..." }`. Doğruysa `204`, yanlışsa `400 wrong_password`. Parola AD'ye karşı denetlenir ve saklanmaz. Girişle aynı deneme sınırı geçerlidir. |
+
+## Makineler
+
+### `GET /machines`
+
+Kullanıcıya veya gruplarına atanmış makineleri döner. Konsol yetkisi olan kişi bütün envanteri görür, `assignedOnly=true` ile yalnız kendisine atanmış olanları alır. Parametreler: `search`, `skip`, `take` (varsayılan 500, en fazla 2000), `assignedOnly`.
+
+| Alan | Anlamı |
+|---|---|
+| `name`, `ipAddress`, `rdpHostName`, `rdpPort` | Makine adı ve adresi. `rdpHostName` tam DNS adıdır, yalnız IP ile kayıtlıysa `null` olur. |
+| `isOnline` | BeRDP sunucusunun makinenin RDP portuna erişebildiği. Kullanıcının ağını göstermez. |
+| `canOpenInBrowser` | Bu kullanıcının makineyi tarayıcıda açabildiği |
+| `assignedUserCount`, `assignedAdGroupCount`, `assignedUserDisplayNames`, `assignedUsernames`, `assignedAdGroups` | Atamalar. Konsol yetkisi olmayan kullanıcıya boş gönderilir. |
+
+### `GET /machines/{id}`
+
+Bağlantıdan hemen önce güncel atamayı ve adresi döner. Atama kaldırıldıysa yönetici için de `404` olur. Yanıt önbelleğe alınmaz.
+
+### `POST /machines` ve `PUT /machines/{id}` (yönetici)
 
 ```json
 {
-  "name": "VDI-1001",
-  "ipAddress": "10.10.30.25",
-  "rdpHostName": "vdi-1001.corp.local",
+  "address": "pc-1001",
+  "name": "Muhasebe 1",
   "rdpPort": 3389,
-  "entitledUserIds": ["guid-user-1", "guid-user-2"],
-  "entitledAdGroups": [
-    { "groupName": "vdi-finance", "domainName": "corp.local" },
-    { "groupName": "vdi-reporting", "domainName": "corp.local" }
-  ]
+  "entitledUserIds": ["guid"],
+  "entitledAdGroups": [{ "groupName": "vdi-finance", "domainName": "example.test" }]
 }
 ```
 
-### `DELETE /machines/{id}` (Admin)
+- `address` bilgisayar adı veya IP adresidir, diğerini sunucu DNS'ten bulur. Noktasız ada AD domain'i eklenir. DNS'te bulunamayan ad `400`, başka bir makineye kayıtlı adres `409` alır.
+- `name` boşsa bilgisayar adı kullanılır.
+- Kullanıcı ve grup listeleri eskilerinin tamamının yerine geçer. Boş liste bütün atamaları kaldırır.
+- İki değeri de bilen eski programlar `address` yerine `ipAddress` ve `rdpHostName` gönderebilir.
 
-Makine siler.
+### Diğer makine uçları
 
-### `GET /admin/machines/{id}` (Admin)
+| Uç | Kim | Açıklama |
+|---|---|---|
+| `GET /admin/machines` | Yönetici | Sayfalı liste: `search`, `page`, `pageSize` (20–500) |
+| `GET /admin/machines/{id}` | Yönetici | Makine ile `entitledUsers` ve `entitledAdGroups` |
+| `DELETE /machines/{id}` | Yönetici | `204` |
+| `POST /machines/{id}/browser-session` | Makine atanmış domain kullanıcısı | `{ "launchUrl", "expiresInSeconds": 60 }` |
 
-Makine adresi/DNS bilgileri ile `entitledUsers` (`userId`, `username`,
-`displayName`) ve `entitledAdGroups` (`groupName`, `domainName`) listelerini döner.
+`launchUrl`, Guacamole için imzalı ve şifreli, tek makineye açılan bir bilettir. BeRDP anahtarı veya Windows parolası içermez, yine de günlüğe yazmayın ve paylaşmayın. 60 saniye yeni bir bağlantı açmak içindir, açık oturumun süresi değildir. Atama yoksa `404`, yerel hesapta `403`, Guacamole ayarlı değilse `503` döner.
 
-### `PUT /machines/{id}` (Admin)
+## Kullanıcılar (yönetici)
 
-`POST /machines` ile aynı request biçimini kullanır. Mevcut makineyi ve erişim
-listesini birlikte günceller; makine ID'si korunur. Kullanıcı ve grup listeleri
-tam replacement'tır: boş liste önceki atamaları kaldırır. İşlem transaction
-içinde kaydedilir, ardından `AssignmentsChanged` bildirimi gönderilir.
+| Uç | Açıklama |
+|---|---|
+| `GET /users` | `search`, `source` (`all`, `ad`, `local`), `skip`, `take` |
+| `GET /admin/users` | Sayfalı liste: `search`, `source`, `page`, `pageSize` (10–500) |
+| `POST /users` | Yerel hesap: `username`, `password`, `displayName`, `isAdmin`. Ad 3–64 karakterdir ve yalnız harf, rakam, nokta, tire, alt çizgi içerir. Parola en az 14 karakter, en fazla 72 byte'tır. |
+| `POST /users/ad` | Domain kullanıcısını ekler veya bilgilerini yeniler: `samAccountName`, `displayName`, `domainName`, `userPrincipalName`, `sid`, `isAdmin`. `sid` değerini `GET /ad/users` verir; kullanıcının adı değişse de aynı kalır. |
+| `PUT /users/{id}/role` | `{ "isAdmin": true, "canAccessAdminConsole": true }`. Yalnız `canAccessAdminConsole` açıksa kişi konsolu değiştirmeden görür. |
+| `DELETE /users/{id}` | Kişinin makine atamalarını da kaldırır. |
 
-### `POST /machines/{id}/browser-session` (Domain kullanıcı)
+Son yerel yönetici silinemez ve yetkisi kaldırılamaz. Yönetici kendi hesabını silemez. Eski bir hesaba ait kullanıcı adı başka bir kişiye verilmişse `409` döner, önce eski kaydı silin.
 
-Her çağrıda bireysel/grup ataması tekrar sorgulanır; admin rolü bu kontrolden
-muaf değildir. Body almaz; istemci hedef IP/hostname veya parola seçemez.
-`BrowserRdp` yapılandırması geçerliyse `{ "launchUrl": "https://gateway/...?data=...",
-"expiresInSeconds": 60 }` döner. Yanıt `Cache-Control: no-store` taşır.
-URL, Guacamole JSON-auth için imzalı/şifreli, tek makineye erişen bilettir;
-BeRDP JWT'si veya Windows parolası içermez. URL'yi loglamayın/paylaşmayın.
-Atama yoksa `404`, domain hesabı değilse `403`, gateway kapalı/geçersizse `503`.
-60 saniyelik süre yeni gateway kimlik doğrulaması içindir, açık RDP oturumunun
-süresi değildir. Mevcut gateway oturumlarını sonlandırma gateway yönetimindedir.
+## Atamalar (yönetici)
 
-### `GET /users` (Admin)
+| Uç | Açıklama |
+|---|---|
+| `GET /assignments` | `userId`, `search`, `skip`, `take` |
+| `GET /admin/assignments` | Sayfalı liste: `userId`, `search`, `page`, `pageSize` (20–500) |
+| `POST /assign-machine`, `DELETE /unassign-machine` | `{ "userId", "machineId" }` |
+| `POST /assign-machines`, `POST /unassign-machines` | `{ "userId", "machineIds": [] }`, en fazla 5000 makine |
 
-Kullanıcı listesi (filter + segment desteği):
+## Active Directory (yönetici)
 
-- `search`
-- `source` (`all` / `ad` / `local`)
-- `skip`
-- `take`
-
-### `POST /users` (Admin)
-
-Lokal kullanıcı ekler. Kullanıcı adı 3–64 karakterdir ve yalnız harf, rakam,
-nokta, tire veya alt çizgi içerir (`DOMAIN\kullanıcı` ve UPN biçimleri AD
-hesaplarına ayrılmıştır). Parola en az 14 karakterdir.
-
-### `POST /users/ad` (Admin)
-
-AD kullanıcısını sisteme ekler veya günceller.
-
-Mevcut kullanıcı yeniden eklendiğinde explicit admin rolü korunur; rol
-değişiklikleri ayrı role endpointinden yapılmalıdır.
-
-Request:
-
-```json
-{
-  "samAccountName": "j.doe",
-  "displayName": "John Doe",
-  "domainName": "corp.local",
-  "userPrincipalName": "j.doe@corp.local",
-  "isAdmin": false
-}
-```
-
-### `PUT /users/{id}/role` (Admin)
-
-Admin / standard rol günceller.
-
-Son lokal adminin yetkisini kaldırmak/silmek reddedilir. Rol değişikliği mevcut
-JWT'nin bir sonraki API isteğine yansır; AD grup admin grant'leri de DB'den kontrol edilir.
-
-Request:
-
-```json
-{
-  "isAdmin": true
-}
-```
-
-### `DELETE /users/{id}` (Admin)
-
-Kullanıcı siler.
-
-### `GET /assignments` (Admin)
-
-Atamaları döner:
-
-- `userId`
-- `search`
-- `skip`
-- `take`
-
-### `POST /assign-machine` (Admin)
-
-Tekli makine atama.
-
-### `DELETE /unassign-machine` (Admin)
-
-Tekli makine atama kaldırma.
-
-### `POST /assign-machines` (Admin)
-
-Toplu makine atama.
-
-Request:
-
-```json
-{
-  "userId": "guid",
-  "machineIds": ["guid1", "guid2", "guid3"]
-}
-```
-
-### `POST /unassign-machines` (Admin)
-
-Toplu makine atama kaldırma.
-
-## Ölçeklenebilir Admin Endpointleri (5000+ Makine)
-
-### `GET /admin/users` (Admin)
-
-Sayfalı kullanıcı listesi:
-
-- `search`
-- `source` (`all` / `ad` / `local`)
-- `page`
-- `pageSize`
-
-### `GET /admin/machines` (Admin)
-
-Sayfalı makine listesi:
-
-- `search`
-- `page`
-- `pageSize`
-
-Response içinde makine bazında entitlement görünürlüğü için:
-
-- `assignedUserDisplayNames`: bireysel entitlement kullanıcı adları
-- `assignedAdGroups`: AD grup entitlement adları
-
-### `GET /admin/assignments` (Admin)
-
-Sayfalı atama listesi:
-
-- `userId`
-- `search`
-- `page`
-- `pageSize`
-
-## Active Directory Endpointleri
-
-Kullanıcı araması tanımlı OU ile sınırlandırılır. Gruplar kullanıcı OU'sunun
-dışında bulunabileceği için domain kökünden aranır. AD config kaydı mevcut AD
-oturumlarını iptal eder.
-
-### `POST /ad/test` (Admin)
-
-`PUT /ad/config` ile aynı gövdeyi alır, ayarları kaydetmeden gerçek LDAP bind/OU
-okuma testi yapar. Formun yeni parolası kullanılabilir; `bindPassword: null`
-kayıtlı parolayı korur. Parola trim edilmez.
-
-### `GET /ad/config` (Admin)
-
-AD konfigürasyonunu döner.
-
-### `PUT /ad/config` (Admin)
-
-AD konfigürasyonunu günceller.
-
-Request:
+| Uç | Açıklama |
+|---|---|
+| `GET /ad/config` | Ayarlar. `isDetected`, sunucunun kendi domain'inin kendiliğinden kullanıldığını söyler. Parola dönmez, yalnız `hasBindPassword`. |
+| `PUT /ad/config` | Ayarları kaydeder ve domain kullanıcılarının açık oturumlarını sonlandırır |
+| `POST /ad/test` | Aynı gövdeyle bağlantıyı dener, kaydetmez |
+| `GET /ad/users`, `GET /ad/groups` | `query` (en az 2 karakter), `limit` (1–200) |
+| `GET /admin/access-groups` | Üyeleri yönetici sayılan AD grupları |
+| `POST /admin/access-groups` | `{ "groupName", "domainName" }` |
+| `DELETE /admin/access-groups/{id}` | `204` |
 
 ```json
 {
   "enabled": true,
-  "domainName": "corp.local",
-  "ldapContainer": "OU=VDI,DC=corp,DC=local",
-  "useMachineCredentials": true,
-  "bindUsername": "",
-  "bindPassword": ""
+  "domainName": "example.test",
+  "ldapContainer": "OU=Kullanicilar,DC=example,DC=test",
+  "useMachineCredentials": false,
+  "bindUsername": "EXAMPLE\\svc-berdp",
+  "bindPassword": null
 }
 ```
 
-### `GET /ad/users` (Admin)
+`bindPassword: null` kayıtlı parolayı korur. Domain, LDAP sunucusu veya bağlantı kullanıcısı değişirse parola yeniden yazılmalıdır; böylece kayıtlı parola başka bir sunucuya gönderilmez. `ldapContainer` boş bırakılabilir, bir OU yazılabilir veya belirli bir denetleyici için `LDAP://dc01.example.test/OU=...,DC=example,DC=test` biçimini alır. Kullanıcı araması bununla sınırlanır, gruplar bütün domain'de aranır. Gruplar yalnız domain ve `sAMAccountName` ile eşleşir.
 
-AD user arama:
+## Diğer
 
-- `query` (min 2 karakter)
-- `limit` (1-200)
+| Uç | Açıklama |
+|---|---|
+| `GET /health` | Anonimdir. Veritabanına erişiliyorsa `{ "status": "ok" }` |
+| `GET /download/client-setup` | Anonimdir. Sunucuyla gelen istemci kurulum dosyası |
+| SignalR `/hubs/assignments` | Atama değişince `AssignmentsChanged` olayı. Anahtar yalnız başlıkta kabul edilir, süresi dolunca bağlantı kapanır. |
 
-### `GET /ad/groups` (Admin)
+## Güvenlik notları
 
-AD grup arama:
-
-- `query` (min 2 karakter)
-- `limit` (1-200)
-
-## Yetkilendirme Endpointleri (Admin)
-
-### `GET /admin/access-groups`
-
-Admin yetkisi verilmiş AD grup listesini döner.
-
-- `search` (opsiyonel)
-
-### `POST /admin/access-groups`
-
-Yeni AD grup admin yetkisi tanımlar.
-
-```json
-{
-  "groupName": "vdi-admins",
-  "domainName": "corp.local"
-}
-```
-
-### `DELETE /admin/access-groups/{id}`
-
-AD grup admin yetkisini kaldırır.
-
-## SignalR
-
-- Hub URL: `/hubs/assignments`
-- Event: `AssignmentsChanged`
-
-## Güvenlik Notları
-
-- Parolalar bcrypt hash tutulur.
-- AD kullanıcıları parola hash yerine AD doğrulaması kullanır.
-- `Security:AllowedIpAddresses` listesi boş değilse backend sadece listedeki IP’lere cevap verir.
-- Bind parolaları DB'de Data Protection ile saklanır; DB ile birlikte anahtarları
-  da yedekleyin. Aktif oturumda dış AD grup üyeliği değişikliği yeniden login'e
-  kadar JWT claim'lerinde kalabilir; kurumun iptal/oturum süresi politikasını uygulayın.
-
-## Ek Kimlik / Sağlık Endpointleri
-
-### `GET /health`
-
-Backend/veritabanı erişimi başarılıysa `{"status":"ok"}` döner.
-
-### `POST /account/password` (Giriş yapmış lokal kullanıcı)
-
-```json
-{
-  "currentPassword": "<mevcut-parola>",
-  "newPassword": "<yeni-parola>"
-}
-```
-
-En az 14 karakter, UTF-8 olarak en fazla 72 byte. AD parolaları domain üzerinden
-değiştirilir. Başarıda kullanıcının tüm eski tokenları iptal edilir.
-
-AD/DC erişim ve grup sorgusu hataları login'de `503`, yanlış parola `401`, belirsiz
-kısa kullanıcı adı `400` verir. Login aynı kaynak IP'den dakikada 20 istekle sınırlıdır.
-
-## Swagger
-
-- `http://localhost:5001/swagger`
-
-### `GET /machines/{id}`
-
-Native RDP başlatmadan önce güncel atamayı ve endpoint bilgisini döndürür. Atama yoksa 404; önceki bir listenin önbelleği bağlantı yetkisi olarak kabul edilmez. Yanıt `Cache-Control: no-store` içerir.
+- Yerel parolalar bcrypt ile saklanır. AD bağlantı parolası Data Protection ile şifrelenir; veritabanını yedeklerken `DataProtectionKeys` dizinini de yedekleyin.
+- İstemci adresi `X-Forwarded-For` başlığından yalnız aynı sunucudaki proxy için ve yalnız son değerden alınır.
+- `Security:AllowedIpAddresses` doluysa yalnız listedeki istemci adresleri yanıt alır.
+- Tarayıcıdan yalnız HTTPS adresleri ve sunucunun kendisi kabul edilir (`Cors:AllowedOrigins`). Listedeki uzak `http://` adresleri yok sayılır ve günlüğe uyarı yazılır.
+- `GET` dışındaki her istek olay günlüğüne kişi, adres, işlem ve sonuç olarak yazılır. İçerik yazılmaz.

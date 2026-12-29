@@ -1,5 +1,25 @@
 # Doğrulama kaydı
 
+## 1.9.0 — 30 Aralık 2026
+
+| Kontrol | Sonuç |
+|---|---|
+| .NET regresyon çalıştırıcısı | 344 kontrol geçti. Yeni kontroller Windows hesabıyla girişi, RDP giriş modülünü, masaüstü uygulamasının pencerelerini, AD kimlik eşlemesini ve [güvenlik bulgularını](SECURITY-REVIEW.md#190) kapsar |
+| Kurulum yardımcısı (ServiceSetup) öz testi | Geçti: ayarların korunması, yedek, SSO seçimi, izinli adresler, servis hesabı, kilitli dosya |
+| Gerçek API ve tarayıcı | 32 canlı kontrol geçti (Edge headless): güvenlik sınırları, makine ve kullanıcı işlemleri, konsolun sıkı içerik ilkesi altında hatasız çalışması ve telefon genişliği |
+| Konsol davranışı | 100 kontrol geçti (sahte API ile): giriş, makine ekleme ve düzenleme, kullanıcı yetkileri, ayarlar, salt okunur görünüm, hata ve oturum sonu durumları |
+| Windows kurulumu | Sessiz kurulum, 1.8.0 istemci ayarından geçiş, yeniden kurulum ve kaldırma geçti. Yayıncı `Berkay Atağ`, sürüm `1.9.0`, servisler yalnız loopback dinliyor, konsol servisi LocalService ile çalışıyor, Windows RDP ilkeleri değişmiyor |
+| NuGet açık taraması (dolaylı paketler dahil) | Bilinen açık raporlanmadı. 1.8.0'daki `Microsoft.Bcl.Cryptography` 10.0.2 açığı kapandı |
+| TLS reverse proxy | Caddy 2.6.2 ve nginx 1.24.0 arkasında dokuzar kontrol geçti |
+| Docker, Linux container (`aspnet:10.0.16`) | 6 HTTPS kontrolü geçti: sertifika denetimi, uzak HTTP'nin ve anonim yönetimin reddi, boş kurulum |
+| Tanıtım sayfası | Chromium, 1440 piksel açık ve koyu tema, 390 piksel açık tema: görseller yüklendi, yatay taşma ve JavaScript hatası yok |
+
+İlk beş satır GitHub'ın temiz Windows çalıştırıcısında doğrulandı: [Validate BeRDP çalışması](https://github.com/BerkayAtag/BeRDP/actions/runs/52621604952), commit `bbc6942`. Yayın paketleri `main` üzerindeki aynı çalışmadan alınır.
+
+**TLS reverse proxy denemesi.** Sunucunun Linux derlemesi, kurulumdaki ayarlar ve adreslerle, kendinden imzalı bir sertifika kullanan proxy arkasında çalıştırıldı. Ayarlar [kurulum rehberindekilerle](INSTALLATION_GUIDE.md#https-yayını) aynıdır, yalnız dış portlar 8080 ve 8443'tür. Denenenler: konsolun API'yi ayarsız bulması, HTTP'den HTTPS'e yönlendirme, giriş, giriş sınırının gerçek istemci adresini izlemesi ve sahte başlığı yok sayması, 64 KB'lık Windows biletinin sunucuya ulaşması, WebSocket, konsolun tarayıcıda çalışması, istemci indirme adresi ve denetim kaydındaki adres. IIS denenmedi.
+
+**Denenmeyenler.** Bu sürüm gerçek bir Active Directory, Kerberos, Grup İlkesi, Remote Credential Guard veya hedef makineyle denenmedi. Testlerde dizinin, Kerberos'un ve `mstsc.exe`'nin yerini sahte karşılıkları alır; Windows Kimlik Bilgileri Yöneticisi gerçektir. Kurumun kendi proxy'si, üretim verisiyle yükseltme, çoklu ekran donanımı ve EDR/WDAC de denenmedi. Yaymadan önce [pilot listesini](INSTALLATION_GUIDE.md#pilot-kabulü) tamamlayın.
+
 ## 1.8.0 — 13 Kasım 2026
 
 - Windows geliştirme ortamı, .NET SDK 10.0.404: 145 regresyon kontrolü geçti. Yeni kontroller Windows kimlik ekranı/Remote Credential Guard profilleri, DNS durum hedefi, UPN ile AD doğrulaması ve iptal edilen giriş keşfini kapsar.

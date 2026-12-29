@@ -4,7 +4,7 @@ BeRDP hiçbir kullanıcı, parola veya demo makine üretmez. Setup servisleri ve
 
 ## İlk kurulum
 
-Sunucuda yetkili yönetici PowerShell oturumu açın. Kurulu yapılandırmanın okunması için doğru dizinde çalıştırın:
+Kurulum sihirbazı ilk yöneticiyi kendisi sorar. Bu adım yalnız sessiz kurulumdan sonra gerekir. Sunucuda yönetici olarak PowerShell açın ve kurulu yapılandırmanın okunması için aynı dizinde çalıştırın:
 
 ```powershell
 Set-Location 'C:\Program Files\BeRDP\Server\Backend'

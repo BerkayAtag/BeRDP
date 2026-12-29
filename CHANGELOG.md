@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.9.0 — 30 Aralık 2026
+
+Giriş ve RDP
+- Masaüstü uygulaması açılınca Windows hesabıyla kendiliğinden giriş yapar (Kerberos). Olmazsa kullanıcı adı ve parola formu açılır.
+- Domain'e üye sunucu domain'ini bulur ve SSO'yu kendiliğinden açar. Bir AD grubuyla makine veya yönetici yetkisi almış kişiler ilk girişte kaydedilir, tek tek eklenmez.
+- Yeni RDP giriş modülü: Grup İlkesi izin veriyorsa Windows oturumu kullanılır. Vermiyorsa parola bir kez sorulur, sunucuda doğrulanır, Windows Kimlik Bilgileri Yöneticisi'nde saklanır ve sonraki bağlantılarda BeRDP tarafından girilir. AD'de değişen eski parola denenmez.
+- Makine başına giriş yöntemi seçilebilir: otomatik, parola göndermeden (Remote Credential Guard) veya her seferinde sor.
+- Bağlantılar `.rdp` dosyası olmadan açılır. Windows'un Nisan 2026'da eklediği güvenlik sorusu yalnız aygıt veya birincil olmayan ekran seçilince çıkar.
+- Masaüstü uygulamasının ekranları sadeleşti. Kapanırken görülebilen çökme düzeltildi.
+
+Yönetim konsolu
+- Dokuz sayfa yerine üç sayfa: Makineler, Kullanıcılar ve Ayarlar.
+- Makine eklemek için tek bir adres alanı var, IP adresini veya bilgisayar adını sunucu tamamlar. Kişiler ve AD grupları aynı aramadan seçilir.
+- Kişi başına tek yetki: kullanıcı, görüntüleyici veya yönetici.
+- Belgelenen reverse proxy düzeninde konsol adresi ve CORS ayarı gerekmez.
+- Son giriş zamanları yerel saatle doğru gösterilir. "Tarayıcıda aç" yalnız çalışacağı yerde görünür.
+
+Güvenlik
+- .NET 10.0.16 ve güncel paketler. Yüksek veya kritik bilinen açığı olan paket ya da eski .NET artık derlemeyi durdurur.
+- SSO yalnız Kerberos kabul eder, NTLM reddedilir.
+- Yanlış parola denemeleri hesap ve gerçek istemci adresi başına sınırlanır. Giriş hataları hesabın varlığını belli etmez.
+- AD grupları yalnız domain ve `sAMAccountName` ile eşleşir. AD kullanıcıları Windows güvenlik kimliğine (SID) bağlanır; yeniden kullanılan bir kullanıcı adı eski yetkileri devralmaz.
+- Kayıtlı AD bağlantı parolası başka bir sunucuya, domain'e veya kullanıcıya gönderilmez.
+- Şifresiz (HTTP) uzak konsol adresleri kabul edilmez.
+- Konsol servisi LocalSystem yerine LocalService ile çalışır. Konsol sıkı CSP ve Trusted Types ile gelir.
+- Girişler ve değişiklik istekleri, içerikleri yazılmadan Windows Application olay günlüğüne kaydedilir.
+- Oturum anahtarı AD gruplarını taşımaz. Yüzlerce gruba üye kişilerin girişi proxy başlık sınırlarına takılmaz.
+
+Kurulum
+- İstemci kurulumunda `/SSO=1|0|auto`. `/SSO` yazılmazsa önceki seçim korunur, ilk kurulumda karar kendiliğinden verilir.
+- `Security:AllowedIpAddresses` artık proxy'nin değil kullanıcının adresini denetler. Yükseltmeden önce [kurulum rehberindeki değişiklik tablosunu](docs/INSTALLATION_GUIDE.md#yükseltme-ve-geri-dönüş) okuyun.
+
 ## 1.8.0 — 13 Kasım 2026
 
 - Windows kimlik ekranı varsayılan; parola saklama/Credential Manager bağımlılığı kaldırıldı. Yerel BeRDP parolası RDP'ye aktarılmaz.
