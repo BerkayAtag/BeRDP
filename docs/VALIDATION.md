@@ -4,7 +4,7 @@
 
 | Kontrol | Sonuç |
 |---|---|
-| .NET regresyon çalıştırıcısı | 366 kontrol geçti. Yeni kontroller Windows hesabıyla girişi, RDP giriş modülünü, masaüstü uygulamasının pencerelerini, AD kimlik eşlemesini ve [güvenlik bulgularını](SECURITY-REVIEW.md#190) kapsar |
+| .NET regresyon çalıştırıcısı | 367 kontrol geçti. Yeni kontroller Windows hesabıyla girişi, RDP giriş modülünü, masaüstü uygulamasının pencerelerini, AD kimlik eşlemesini ve [güvenlik bulgularını](SECURITY-REVIEW.md#190) kapsar |
 | Kurulum yardımcısı (ServiceSetup) öz testi | Geçti: ayarların korunması, yedek, SSO seçimi, izinli adresler, servis hesabı, kilitli dosya |
 | Gerçek API ve tarayıcı | 34 canlı kontrol geçti (Edge headless): güvenlik sınırları, makine ve kullanıcı işlemleri, konsolun sıkı içerik ilkesi altında hatasız çalışması ve telefon genişliği |
 | Konsol davranışı | 106 kontrol geçti (sahte API ile): giriş, makine ekleme ve düzenleme, kullanıcı yetkileri, ayarlar, salt okunur görünüm, hata ve oturum sonu durumları |

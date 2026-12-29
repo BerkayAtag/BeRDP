@@ -216,6 +216,11 @@ static class ClientSignInChecks
         card = new MachineCardViewModel(new MachineDto { Name = "İdari İşler ŞUBESİ", IpAddress = "192.0.2.8", RdpPort = 3389 });
         check(new[] { "idari iş", "ISLER", "şubesi", "SUBESI" }.All(card.Matches) && !card.Matches("mali"),
             "A Turkish machine name is found in small letters, with or without the Turkish characters");
+        card = new MachineCardViewModel(new MachineDto { Name = "Depo \ufffe", IpAddress = "192.0.2.9", RdpPort = 3389 });
+        bool searchable;
+        try { searchable = card.Matches("DEPO") && !card.Matches("\ud83d"); }
+        catch (ArgumentException) { searchable = false; }
+        check(searchable, "A damaged name and half of an emoji in the search box do not end the application");
 
         var changes = new List<string?>();
         card.PropertyChanged += (_, e) => changes.Add(e.PropertyName);

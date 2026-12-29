@@ -12,7 +12,13 @@ internal static class TextSearch
     public static bool Contains(string? text, string? search) =>
         text is not null && search is not null && Fold(text).Contains(Fold(search), StringComparison.Ordinal);
 
-    private static string Fold(string text) => string.Concat(text.Normalize(NormalizationForm.FormD)
-        .Where(letter => CharUnicodeInfo.GetUnicodeCategory(letter) != UnicodeCategory.NonSpacingMark)
-        .Select(letter => letter == 'ı' ? 'i' : char.ToLowerInvariant(letter)));
+    private static string Fold(string text)
+    {
+        // Half of an emoji, for example, is not valid text and cannot be taken apart. It is compared as it is.
+        try { text = text.Normalize(NormalizationForm.FormD); }
+        catch (ArgumentException) { }
+        return string.Concat(text
+            .Where(letter => CharUnicodeInfo.GetUnicodeCategory(letter) != UnicodeCategory.NonSpacingMark)
+            .Select(letter => letter == 'ı' ? 'i' : char.ToLowerInvariant(letter)));
+    }
 }
