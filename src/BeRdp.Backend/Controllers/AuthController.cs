@@ -33,8 +33,13 @@ public class AuthController(
 
     [AllowAnonymous]
     [HttpGet("login/options")]
-    public IActionResult GetLoginOptions([FromServices] IConfiguration configuration, [FromServices] IDomainMembership membership) =>
-        Ok(new { windowsSso = WindowsSignIn.IsEnabled(configuration, membership) });
+    public async Task<IActionResult> GetLoginOptions(
+        [FromServices] IConfiguration configuration, [FromServices] IDomainMembership membership, CancellationToken cancellationToken) =>
+        Ok(new
+        {
+            windowsSso = WindowsSignIn.IsEnabled(configuration, membership) &&
+                (await activeDirectoryConfigurationService.GetAsync(cancellationToken)).Enabled
+        });
 
     [AllowAnonymous]
     [EnableRateLimiting("login")]
@@ -94,7 +99,8 @@ public class AuthController(
     public async Task<ActionResult<LoginResponse>> LoginWithWindows(
         [FromServices] IConfiguration configuration, [FromServices] IDomainMembership membership, CancellationToken cancellationToken)
     {
-        if (!OperatingSystem.IsWindows() || !WindowsSignIn.IsEnabled(configuration, membership))
+        var directoryConfiguration = await activeDirectoryConfigurationService.GetAsync(cancellationToken);
+        if (!OperatingSystem.IsWindows() || !WindowsSignIn.IsEnabled(configuration, membership) || !directoryConfiguration.Enabled)
         {
             return StatusCode(StatusCodes.Status503ServiceUnavailable,
                 new { code = "sso_disabled", message = "Windows hesabıyla giriş bu sunucuda kapalı. Kullanıcı adı ve parolanızla giriş yapın." });
@@ -110,7 +116,6 @@ public class AuthController(
         }
         try
         {
-            var directoryConfiguration = await activeDirectoryConfigurationService.GetAsync(cancellationToken);
             var account = await activeDirectoryService.FindBySidAsync(identity.User.Value, directoryConfiguration, cancellationToken);
             return account is null
                 ? NoAccess("Windows hesabınız BeRDP'nin bağlı olduğu domainde bulunamadı veya etkin değil.")

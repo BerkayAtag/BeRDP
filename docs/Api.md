@@ -26,7 +26,7 @@ Hata yanıtları `message` alanında Türkçe açıklama taşır. Programın ay�
 | 403 | `no_access` | Kimlik doğru, ama BeRDP'de yetki yok |
 | 403 | `admin_required` | İşlem yönetici yetkisi ister |
 | 429 | `too_many_attempts` | Çok fazla yanlış parola; açıklama bekleme süresini söyler |
-| 503 | `sso_disabled` | Windows ile giriş bu sunucuda kapalı |
+| 503 | `sso_disabled` | Windows ile giriş veya Active Directory bu sunucuda kapalı |
 | 503 | `directory_unavailable` | AD'ye ulaşılamıyor |
 
 1 MB'tan büyük istek gövdesi `413` ile reddedilir.
@@ -35,7 +35,7 @@ Hata yanıtları `message` alanında Türkçe açıklama taşır. Programın ay�
 
 ### `GET /login/options`
 
-Anonimdir. `{ "windowsSso": true }` döner.
+Anonimdir. `{ "windowsSso": true }` döner. SSO açık olsa bile Active Directory kapalıysa değer `false` olur.
 
 ### `POST /login`
 

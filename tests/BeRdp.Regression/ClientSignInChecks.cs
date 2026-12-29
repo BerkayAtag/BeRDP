@@ -159,6 +159,14 @@ static class ClientSignInChecks
         var calls = new[] { shared.CallAsync(Answer, CancellationToken.None), shared.CallAsync(Answer, CancellationToken.None) };
         signIn.SetResult(Login("second"));
         check(await FailsAsync<ApiException>(() => Task.WhenAll(calls)) is null && logins == 1, "Calls that meet the expired session together wait for the same sign-in");
+        using var closedWindow = new CancellationTokenSource();
+        var nextSignIn = new TaskCompletionSource<LoginResponse>();
+        shared = new ClientSession(Login("first"), cancellationToken => nextSignIn.Task.WaitAsync(cancellationToken), clock);
+        calls = [shared.CallAsync(Answer, closedWindow.Token), shared.CallAsync(Answer, CancellationToken.None)];
+        closedWindow.Cancel();
+        nextSignIn.SetResult(Login("second"));
+        check(await FailsAsync<OperationCanceledException>(() => calls[0]) is not null && await FailsAsync<OperationCanceledException>(() => calls[1]) is null,
+            "Closing the password window does not stop the sign-in that the machine list waits for");
         var answer = new TaskCompletionSource<string>();
         var overtaken = new ClientSession(Login("first"), _ => Task.FromResult(Login("second")), clock);
         var slow = overtaken.CallAsync(token => token == "first" ? answer.Task : Answer(token), CancellationToken.None);

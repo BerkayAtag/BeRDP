@@ -1,14 +1,17 @@
 using System.Security.Claims;
+using System.Security.Principal;
 using BeRdp.Backend.Controllers;
 using BeRdp.Backend.Dtos.Auth;
 using BeRdp.Backend.Dtos.Requests;
 using BeRdp.Backend.Dtos.Responses;
 using BeRdp.Backend.Models;
 using BeRdp.Backend.Services;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 /// <summary>Sign-in with a domain account: who gets an account, which account it is, and what the desktop client may ask.</summary>
@@ -19,6 +22,7 @@ static class DirectorySignInChecks
     public static async Task RunAsync(Action<bool, string> check)
     {
         await FirstSignInAsync(check);
+        await WindowsSignInAsync(check);
         await IdentityAsync(check);
         await DetectionAsync(check);
         await RdpSignInAsync(check);
@@ -57,6 +61,40 @@ static class DirectorySignInChecks
         world.Directory.Add("deniz", "S-1-5-21-1-1-1-1004", "deniz@corp.example", groups);
         check(await world.Login("deniz", "AdPass123!") is OkObjectResult { Value: LoginResponse { Token.Length: < 2000 } },
             "A session stays small enough for every proxy, even for someone in hundreds of groups");
+    }
+
+    private static async Task WindowsSignInAsync(Action<bool, string> check)
+    {
+        using var world = new SecurityChecks.World();
+        var machine = new Machine { Name = "Muhasebe", IpAddress = "192.0.2.40" };
+        machine.AdGroupEntitlements.Add(new MachineAdGroupEntitlement { GroupName = "vdi", DomainName = "corp.example" });
+        world.Database.Machines.Add(machine);
+        world.Database.SaveChanges();
+        using var person = WindowsIdentity.GetCurrent();
+        var account = world.Directory.Add("ayse", person.User!.Value, "ayse@corp.example", @"corp.example\vdi");
+        var joined = new FakeMembership("corp.example");
+        async Task<IActionResult?> SignInAsync(string protocol)
+        {
+            using var identity = new WindowsIdentity(person.Token, protocol);
+            world.Auth.HttpContext.RequestServices = new ServiceCollection()
+                .AddSingleton<IAuthenticationService>(new VerifiedTicket(identity)).BuildServiceProvider();
+            return (await world.Auth.LoginWithWindows(world.Configuration, joined, CancellationToken.None)).Result;
+        }
+        async Task<string> OptionsAsync() =>
+            SecurityChecks.Describe(await world.Auth.GetLoginOptions(world.Configuration, joined, CancellationToken.None));
+
+        check(await SignInAsync("Kerberos") is OkObjectResult { Value: LoginResponse { Username: @"corp.example\ayse", RdpUsername: "ayse@corp.example" } },
+            "A Kerberos ticket signs in the person it was issued to");
+        check(SecurityChecks.Describe(await SignInAsync("NTLM")) is var ntlm && ntlm.StartsWith("401") && ntlm.Contains("kerberos_required"),
+            "A Windows sign-in that fell back to NTLM is refused");
+        account.Enabled = false;
+        check(SecurityChecks.Describe(await SignInAsync("Kerberos")).Contains("no_access"), "A ticket of an account that was disabled meanwhile is refused");
+        account.Enabled = true;
+
+        check((await OptionsAsync()).Contains("true"), "The sign-in screens learn that Windows sign-in is available");
+        await world.DirectoryConfiguration.SaveAsync(new ActiveDirectoryConfiguration { Enabled = false, DomainName = "corp.example" }, CancellationToken.None);
+        check((await OptionsAsync()).Contains("false") && SecurityChecks.Describe(await SignInAsync("Kerberos")).Contains("sso_disabled"),
+            "Switching the directory off switches Windows sign-in off, instead of reporting a lost directory at every start");
     }
 
     private static async Task IdentityAsync(Action<bool, string> check)
@@ -188,6 +226,17 @@ static class DirectorySignInChecks
         new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
         new Claim("security_stamp", user.SecurityStamp)
     ], "regression"));
+
+    /// <summary>Stands in for Windows, which has already verified the ticket.</summary>
+    private sealed class VerifiedTicket(WindowsIdentity identity) : IAuthenticationService
+    {
+        public Task<AuthenticateResult> AuthenticateAsync(HttpContext context, string? scheme) =>
+            Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new WindowsPrincipal(identity), scheme!)));
+        public Task ChallengeAsync(HttpContext context, string? scheme, AuthenticationProperties? properties) => throw new NotSupportedException();
+        public Task ForbidAsync(HttpContext context, string? scheme, AuthenticationProperties? properties) => throw new NotSupportedException();
+        public Task SignInAsync(HttpContext context, string? scheme, ClaimsPrincipal principal, AuthenticationProperties? properties) => throw new NotSupportedException();
+        public Task SignOutAsync(HttpContext context, string? scheme, AuthenticationProperties? properties) => throw new NotSupportedException();
+    }
 
     private sealed class FakeMembership(string? domain) : IDomainMembership
     {

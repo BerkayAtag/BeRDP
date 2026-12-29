@@ -265,7 +265,7 @@ Kurulum hesapları, atamaları, ayarları ve sunucu adresini korur. Ayar dosyas�
 
 | Konu | 1.9.0'da |
 |---|---|
-| Windows hesabıyla giriş | Domain'e üye sunucuda kendiliğinden açılır, 1.8.0 `/SSO=0` ile kurulmuş olsa bile. İstemiyorsanız 1.9.0'ı da `/SSO=0` ile kurun. |
+| Windows hesabıyla giriş | Domain'e üye sunucuda kendiliğinden açılır, 1.8.0 `/SSO=0` ile kurulmuş olsa bile. İstemiyorsanız 1.9.0'ı da `/SSO=0` ile kurun. Active Directory 1.8.0 konsolunda kapalı olarak kaydedilmişse kapalı kalır, SSO da açılmaz; Ayarlar bölümünde açın. |
 | `Security:AllowedIpAddresses` | Proxy'nin değil kullanıcının adresini denetler. Listede yalnız `127.0.0.1` varsa kullanıcıların adreslerini ekleyin veya listeyi boşaltın, yoksa kimse giremez. |
 | Proxy | `X-Forwarded-For` göndermeli ve [tablodaki](#başka-bir-proxy-ile) diğer koşulları sağlamalıdır. |
 | Konsol servisi | LocalSystem yerine LocalService hesabıyla çalışır. |

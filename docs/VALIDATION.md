@@ -4,10 +4,10 @@
 
 | Kontrol | Sonuç |
 |---|---|
-| .NET regresyon çalıştırıcısı | 352 kontrol geçti. Yeni kontroller Windows hesabıyla girişi, RDP giriş modülünü, masaüstü uygulamasının pencerelerini, AD kimlik eşlemesini ve [güvenlik bulgularını](SECURITY-REVIEW.md#190) kapsar |
+| .NET regresyon çalıştırıcısı | 358 kontrol geçti. Yeni kontroller Windows hesabıyla girişi, RDP giriş modülünü, masaüstü uygulamasının pencerelerini, AD kimlik eşlemesini ve [güvenlik bulgularını](SECURITY-REVIEW.md#190) kapsar |
 | Kurulum yardımcısı (ServiceSetup) öz testi | Geçti: ayarların korunması, yedek, SSO seçimi, izinli adresler, servis hesabı, kilitli dosya |
 | Gerçek API ve tarayıcı | 33 canlı kontrol geçti (Edge headless): güvenlik sınırları, makine ve kullanıcı işlemleri, konsolun sıkı içerik ilkesi altında hatasız çalışması ve telefon genişliği |
-| Konsol davranışı | 104 kontrol geçti (sahte API ile): giriş, makine ekleme ve düzenleme, kullanıcı yetkileri, ayarlar, salt okunur görünüm, hata ve oturum sonu durumları |
+| Konsol davranışı | 106 kontrol geçti (sahte API ile): giriş, makine ekleme ve düzenleme, kullanıcı yetkileri, ayarlar, salt okunur görünüm, hata ve oturum sonu durumları |
 | Windows kurulumu | Sessiz kurulum, 1.8.0 istemci ayarından geçiş, yeniden kurulum ve kaldırma geçti. Yayıncı `Berkay Atağ`, sürüm `1.9.0`, servisler yalnız loopback dinliyor, konsol servisi LocalService ile çalışıyor, girişler Windows olay günlüğünde parolasız görünüyor, Windows RDP ilkeleri değişmiyor |
 | NuGet açık taraması (dolaylı paketler dahil) | Bilinen açık raporlanmadı. 1.8.0'daki `Microsoft.Bcl.Cryptography` 10.0.2 açığı kapandı |
 | TLS reverse proxy | Caddy 2.6.2 ve nginx 1.24.0 arkasında dokuzar kontrol geçti |

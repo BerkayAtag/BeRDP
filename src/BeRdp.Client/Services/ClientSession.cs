@@ -28,25 +28,27 @@ public sealed class ClientSession(LoginResponse login, Func<CancellationToken, T
         }
     }
 
-    /// <summary>Calls that meet the expired session at the same time share one renewal.</summary>
+    /// <summary>Calls that meet the expired session at the same time share one renewal. Cancelling ends only the waiting of this call.</summary>
     public Task<bool> TryRenewAsync(CancellationToken cancellationToken)
     {
-        if (!_renewal.IsCompleted) return _renewal;
-        if (signInAgain is null || clock.GetUtcNow() < _nextRenewal) return Task.FromResult(false);
-        _nextRenewal = clock.GetUtcNow() + RenewalInterval;
-        return _renewal = RenewAsync(signInAgain, cancellationToken);
+        if (_renewal.IsCompleted)
+        {
+            if (signInAgain is null || clock.GetUtcNow() < _nextRenewal) return Task.FromResult(false);
+            _nextRenewal = clock.GetUtcNow() + RenewalInterval;
+            _renewal = RenewAsync(signInAgain);
+        }
+        return _renewal.WaitAsync(cancellationToken);
     }
 
-    private async Task<bool> RenewAsync(Func<CancellationToken, Task<LoginResponse>> signIn, CancellationToken cancellationToken)
+    private async Task<bool> RenewAsync(Func<CancellationToken, Task<LoginResponse>> signIn)
     {
         try
         {
-            var renewed = await signIn(cancellationToken);
+            var renewed = await signIn(CancellationToken.None);
             if (renewed.UserId != Login.UserId) return false;
             Login = renewed;
             return true;
         }
-        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException) { return false; }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return false; }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or OperationCanceledException) { return false; }
     }
 }

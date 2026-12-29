@@ -130,7 +130,7 @@ async function loadLoginOptions() {
   ui.windowsLogin.hidden = !windowsSso;
   ui.ssoStatus.textContent = windowsSso
     ? "Windows hesabıyla giriş (SSO) açık: domain kullanıcıları parola yazmadan girer."
-    : "Windows hesabıyla giriş (SSO) kapalı. Bu sunucu domaine üye olduğunda kendiliğinden açılır.";
+    : "Windows hesabıyla giriş (SSO) kapalı. Domain kullanıcılarına izin verilmişse ve bu sunucu domaine üyeyse kendiliğinden açılır.";
 }
 
 function showLoginMessage(text, isError = true) {
@@ -226,10 +226,10 @@ function createList({ rows, count, empty, more, search, find, row, emptyText }) 
       const current = ++turn;
       const { items, totalCount } = await readFromStart(find, search.value.trim(), size);
       if (current !== turn) return;
-      count.textContent = totalCount ?? items.length;
+      more.hidden = totalCount === undefined ? items.length < size : items.length >= totalCount;
+      count.textContent = totalCount ?? (more.hidden ? items.length : `${items.length}+`);
       empty.hidden = items.length > 0;
       empty.textContent = search.value.trim() ? "Aramanızla eşleşen kayıt bulunamadı." : emptyText();
-      more.hidden = totalCount === undefined ? items.length < size : items.length >= totalCount;
       // An unchanged list stays as it is: the periodic refresh must not disturb what someone is doing in it.
       const content = JSON.stringify(items);
       if (content === shown) return;
@@ -629,6 +629,7 @@ const readDirectoryForm = () => ({
 function saveDirectory() {
   return run(async () => {
     showDirectory(await request("/ad/config", { method: "PUT", body: readDirectoryForm() }));
+    await loadLoginOptions();
     ui.notice.textContent = "Active Directory ayarları kaydedildi.";
   });
 }

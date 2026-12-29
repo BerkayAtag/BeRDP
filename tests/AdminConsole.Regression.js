@@ -299,6 +299,8 @@ window.runBeRdpAdminRegression = async function () {
       await signOut();
       await signIn(viewer);
       refresh();
+      await until(() => read("#machineCount") !== "0" && $("#machineList").children.length === 100, "the first rows");
+      check(read("#machineCount") === "100+", "A list whose length is not known yet does not pretend to be complete");
       check(await showAll("#machineList", "#moreMachinesButton") === 1201, "Read-only access can open all machines, however many there are");
     });
 
@@ -582,6 +584,12 @@ window.runBeRdpAdminRegression = async function () {
       await signIn();
       await open("settings", () => $("#directoryDomain").value !== "");
       check(read("#directoryStatus").includes("parola") && shown($("#directoryBindPassword")), "A connection password that the server can no longer read is asked for again");
+      $("#directoryEnabled").click();
+      server.windowsSso = false;
+      $("#directoryForm").requestSubmit();
+      await until(() => read("#directoryStatus").includes("Kapalı"), "the switched-off directory");
+      await until(() => read("#notice") !== "", "the end of saving");
+      check(read("#ssoStatus").includes("kapalı"), "Switching the directory off also updates what the settings say about Windows sign-in");
     });
 
     await scenario("Read-only access", async () => {
